@@ -224,49 +224,26 @@ func _start_drag() -> void:
 func _click_end_straight() -> void:
 	var hit_raw: Variant = _ground_hit(_current_elevation)
 	if hit_raw == null: return
-	var r := _resolve_end(hit_raw, _p_start, _start_t_segment, _start_guide_dir)
-	_p_end = r["point"]
-	_end_t_segment = r["t_segment"]
+	_p_end = hit_raw
+	_p_end.y = _current_elevation
 	
 	if _p_start.distance_to(_p_end) < road_type.lane_width: return
 	
-	var curve := _two_point_curve(_p_start, _p_end)
-	if not _is_placement_valid(_p_start, _p_end, _start_t_segment, _end_t_segment, curve): return
-	
+	# BYPASS VALIDATION: Just create the road
 	_stage = BuildStage.NONE
 	_destroy_preview()
 	_snap_indicator.hide_indicator()
 	_start_indicator.hide_indicator()
 	_guidelines.clear()
 	
-	var start_node: RoadNode = null
-	var end_node: RoadNode = null
-	
-	if _start_t_segment != null:
-		var seg_after_start: Variant = _absorb_chain(_start_t_segment, _p_start)
-		if seg_after_start != null: 
-			start_node = _split_existing_segment(seg_after_start, _p_start)
-		
-	var end_seg: Variant = null
-	var reloc: Variant = RoadOps.find_segment_under_point(_p_end)
-	if reloc != null: end_seg = reloc["segment"]
-	if end_seg != null:
-		var seg_after_end: Variant = _absorb_chain(end_seg, _p_end)
-		if seg_after_end != null: 
-			end_node = _split_existing_segment(seg_after_end, _p_end)
-		
-	if start_node == null: start_node = RoadGraph.get_or_create(_p_start)
-	if end_node == null: end_node = RoadGraph.get_or_create(_p_end)
-	
-	_start_t_segment = null
-	_start_guide_dir = null
+	var start_node := RoadGraph.get_or_create(_p_start)
+	var end_node := RoadGraph.get_or_create(_p_end)
 	if start_node == end_node: return
 	
-	# Create the segment using the original _p_start and _p_end (the offset positions)
+	var curve := _two_point_curve(_p_start, _p_end)
 	_create_segment_with_curve(start_node, end_node, road_type, curve)
-	RoadGraph.cleanup_duplicate_nodes()
+	
 	cost_changed.emit(total_cost())
-	_cleanup_degenerate_segments()
 
 func _click_curve_mid() -> void:
 	var hit_raw: Variant = _ground_hit(_current_elevation)

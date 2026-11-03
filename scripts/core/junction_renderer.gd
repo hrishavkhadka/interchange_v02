@@ -11,6 +11,7 @@ func _ready() -> void:
 	RoadGraph.graph_changed.connect(_rebuild)
 
 func _rebuild() -> void:
+	return # <--- ADD THIS LINE TO DISABLE JUNCTIONS
 	for c in get_children():
 		c.queue_free()
 	var drawn: int = 0
