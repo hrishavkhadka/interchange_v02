@@ -13,31 +13,31 @@ static func build(node: RoadNode) -> ArrayMesh:
 		var seg: RoadSegment = entry["segment"]
 		if not is_instance_valid(seg) or seg.road_type == null:
 			continue
-		var is_start: bool = entry["is_start"]
-		var rt := seg.road_type
-		var half_w := rt.total_width() * 0.5
-
-		var other_end: Vector3
-		if is_start:
-			other_end = seg.end_node.position
-		else:
-			other_end = seg.start_node.position
-
-		var dir := other_end - node.position
-		dir.y = 0.0
-		if dir.length_squared() < 0.0001:
+		if seg.curve == null or seg.curve.point_count < 2:
 			continue
-		dir = dir.normalized()
-		var perp := Vector3(-dir.z, 0.0, dir.x)
 
-		var seg_len := other_end.distance_to(node.position)
-		var inset: float = minf(RoadMesh.VISUAL_INSET, seg_len / 3.0)
-		var trimmed := node.position + dir * inset
+		var is_start: bool = bool(entry["is_start"])
+		var curve_length: float = seg.curve.get_baked_length()
+		if curve_length < 0.1:
+			continue
 
-		points.append(node.position + perp * half_w)
-		points.append(node.position - perp * half_w)
-		points.append(trimmed + perp * half_w)
-		points.append(trimmed - perp * half_w)
+		var half_width: float = seg.road_type.total_width() * 0.5
+		var inset: float = seg.get_visual_inset_distance(is_start)
+		var endpoint_distance: float = 0.0 if is_start else curve_length
+		var trimmed_distance: float = inset if is_start else curve_length - inset
+
+		# Use the segment's real Curve3D endpoints and local tangents. The logical
+		# RoadNode remains the topology/junction identity; it is no longer used
+		# as a substitute for the physical road connection position.
+		var endpoint_section: Dictionary = RoadMesh.sample_cross_section(
+			seg.curve, endpoint_distance, half_width)
+		var trimmed_section: Dictionary = RoadMesh.sample_cross_section(
+			seg.curve, trimmed_distance, half_width)
+
+		points.append(endpoint_section["left"])
+		points.append(endpoint_section["right"])
+		points.append(trimmed_section["left"])
+		points.append(trimmed_section["right"])
 
 	if points.size() < 3:
 		return null
@@ -55,6 +55,8 @@ static func build(node: RoadNode) -> ArrayMesh:
 	if unique.size() < 3:
 		return null
 
+	# This convex-hull patch is deliberately retained for this phase. Phase 4
+	# will replace it with a proper multi-approach intersection footprint.
 	var hull := _convex_hull_xz(unique)
 	if hull.size() < 3:
 		return null

@@ -84,6 +84,19 @@ func get_endpoint_offset(is_start: bool) -> Vector3:
 func get_endpoint_alignment_error(is_start: bool) -> float:
 	return get_endpoint_offset(is_start).length()
 
+
+# Distance by which the visible road slab is trimmed back from this physical
+# endpoint to make room for its junction patch. Keep this calculation shared
+# with JunctionMesh so both meshes meet at the same cross-section.
+func get_visual_inset_distance(is_start: bool) -> float:
+	if curve == null:
+		return 0.0
+	var endpoint_node: RoadNode = start_node if is_start else end_node
+	if _is_pure_waypoint(endpoint_node):
+		return 0.0
+	var curve_length: float = curve.get_baked_length()
+	return minf(RoadMesh.VISUAL_INSET, curve_length / 3.0)
+
 func avg_abs_height() -> float:
 	if curve == null:
 		return 0.0
@@ -162,13 +175,8 @@ func _do_rebuild() -> void:
 	_ensure_mesh_instance()
 	if road_type == null or curve == null:
 		return
-	var L := curve.get_baked_length()
-	var inset_start: float = 0.0
-	var inset_end: float = 0.0
-	if not _is_pure_waypoint(start_node):
-		inset_start = minf(RoadMesh.VISUAL_INSET, L / 3.0)
-	if not _is_pure_waypoint(end_node):
-		inset_end = minf(RoadMesh.VISUAL_INSET, L / 3.0)
+	var inset_start: float = get_visual_inset_distance(true)
+	var inset_end: float = get_visual_inset_distance(false)
 	var mesh := RoadMesh.build_slab(curve, road_type, inset_start, inset_end)
 	_mesh_instance.mesh = mesh
 	_rebuild_pillars()
