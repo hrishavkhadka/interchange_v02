@@ -11,6 +11,7 @@ const MIN_BEND_DOT: float = 0.87
 const WAYPOINT_SPACING_LANES: float = 30.0
 const DEMOLISH_PICK_RADIUS: float = 3.5
 const WAYPOINT_ABSORB_RADIUS: float = 5.0
+const MOVE_PORT_HANDLE_OFFSET: float = 2.0
 
 const ROAD_TYPE_DEFS := [
 	{ "id": "f",        "name": "1-lane one-way",  "layout": "F" },
@@ -62,6 +63,7 @@ var _move_drag_segment: RoadSegment = null
 var _move_drag_node_side: bool = false # true if start, false if end
 var _move_drag_start_mouse: Vector3 = Vector3.ZERO
 var _move_drag_start_node_pos: Vector3 = Vector3.ZERO
+var _move_drag_start_endpoint_pos: Vector3 = Vector3.ZERO
 var _move_drag_start_handles: Dictionary = {}
 
 var _move_backup_curves: Dictionary = {}
@@ -1021,109 +1023,135 @@ func _move_click_pressed() -> void:
 	var ray := _get_mouse_ray()
 	var ray_origin: Vector3 = ray["origin"]
 	var ray_dir: Vector3 = ray["dir"]
-	
+
+	# When a junction is selected, its individual connection handles take
+	# priority over the center and tangent handles. The visible handle is
+	# nudged into the road so multiple zero-offset endpoints are selectable.
 	if _move_selected_node != null:
 		for entry in _move_selected_node.segment_ends:
-			var seg = entry["segment"]
-			var is_start = entry["is_start"]
-			var last = seg.curve.point_count - 1
-			var other_node = seg.end_node if is_start else seg.start_node
-			var handle_vec = seg.curve.get_point_out(0) if is_start else seg.curve.get_point_in(last)
+			var seg: RoadSegment = entry["segment"]
+			var is_start: bool = bool(entry["is_start"])
+			if seg == null or seg.curve == null or seg.curve.point_count < 2:
+				continue
+
+			var port_handle_pos: Vector3 = _move_port_handle_position(seg, is_start)
+			var to_port: Vector3 = port_handle_pos - ray_origin
+			var port_proj: float = to_port.dot(ray_dir)
+			if port_proj > 0.0 and (ray_origin + ray_dir * port_proj).distance_to(port_handle_pos) < 2.5:
+				_start_move_drag("endpoint", seg, is_start, hit)
+				return
+
+			var endpoint_pos: Vector3 = seg.get_endpoint_position(is_start)
+			var last: int = seg.curve.point_count - 1
+			var handle_vec: Vector3 = seg.curve.get_point_out(0) if is_start else seg.curve.get_point_in(last)
 			if handle_vec.length_squared() < 0.01:
-				handle_vec = (other_node.position - _move_selected_node.position) / 3.0
-				
-			var handle_pos = _move_selected_node.position + handle_vec
-			var to_h: Vector3 = handle_pos - ray_origin
-			var proj: float = to_h.dot(ray_dir)
-			if proj > 0 and (ray_origin + ray_dir * proj).distance_to(handle_pos) < 2.5:
+				var tangent: Vector3 = seg.get_endpoint_outward_tangent(is_start)
+				var other_endpoint: Vector3 = seg.get_endpoint_position(not is_start)
+				handle_vec = tangent * (endpoint_pos.distance_to(other_endpoint) / 3.0)
+
+			var handle_pos: Vector3 = endpoint_pos + handle_vec
+			var to_handle: Vector3 = handle_pos - ray_origin
+			var handle_proj: float = to_handle.dot(ray_dir)
+			if handle_proj > 0.0 and (ray_origin + ray_dir * handle_proj).distance_to(handle_pos) < 2.5:
 				_start_move_drag("handle", seg, is_start, hit)
 				return
+
 	elif _move_selected_segment != null:
-		var seg = _move_selected_segment
-		var last = seg.curve.point_count - 1
-		var p0 = seg.start_node.position
-		var p3 = seg.end_node.position
-		var h_out = seg.curve.get_point_out(0)
-		var h_in = seg.curve.get_point_in(last)
-		if h_out.length_squared() < 0.01: h_out = (p3 - p0) / 3.0
-		if h_in.length_squared() < 0.01: h_in = (p0 - p3) / 3.0
-		
-		var to_h1: Vector3 = (p0 + h_out) - ray_origin
-		var proj1: float = to_h1.dot(ray_dir)
-		if proj1 > 0 and (ray_origin + ray_dir * proj1).distance_to(p0 + h_out) < 2.5:
-			_start_move_drag("handle", seg, true, hit)
-			return
-		var to_h2: Vector3 = (p3 + h_in) - ray_origin
-		var proj2: float = to_h2.dot(ray_dir)
-		if proj2 > 0 and (ray_origin + ray_dir * proj2).distance_to(p3 + h_in) < 2.5:
-			_start_move_drag("handle", seg, false, hit)
-			return
+		var seg: RoadSegment = _move_selected_segment
+		if seg.curve != null and seg.curve.point_count >= 2:
+			var last: int = seg.curve.point_count - 1
+			var p0: Vector3 = seg.get_endpoint_position(true)
+			var p3: Vector3 = seg.get_endpoint_position(false)
+			var h_out: Vector3 = seg.curve.get_point_out(0)
+			var h_in: Vector3 = seg.curve.get_point_in(last)
+			if h_out.length_squared() < 0.01:
+				h_out = seg.get_endpoint_outward_tangent(true) * (p0.distance_to(p3) / 3.0)
+			if h_in.length_squared() < 0.01:
+				h_in = seg.get_endpoint_outward_tangent(false) * (p0.distance_to(p3) / 3.0)
+
+			var handle_pos_start: Vector3 = p0 + h_out
+			var to_h1: Vector3 = handle_pos_start - ray_origin
+			var proj1: float = to_h1.dot(ray_dir)
+			if proj1 > 0.0 and (ray_origin + ray_dir * proj1).distance_to(handle_pos_start) < 2.5:
+				_start_move_drag("handle", seg, true, hit)
+				return
+
+			var handle_pos_end: Vector3 = p3 + h_in
+			var to_h2: Vector3 = handle_pos_end - ray_origin
+			var proj2: float = to_h2.dot(ray_dir)
+			if proj2 > 0.0 and (ray_origin + ray_dir * proj2).distance_to(handle_pos_end) < 2.5:
+				_start_move_drag("handle", seg, false, hit)
+				return
 
 	if _move_selected_node != null:
-		var to_n: Vector3 = _move_selected_node.position - ray_origin
-		var proj_n: float = to_n.dot(ray_dir)
-		if proj_n > 0 and (ray_origin + ray_dir * proj_n).distance_to(_move_selected_node.position) < 2.5:
+		var to_node: Vector3 = _move_selected_node.position - ray_origin
+		var node_proj: float = to_node.dot(ray_dir)
+		if node_proj > 0.0 and (ray_origin + ray_dir * node_proj).distance_to(_move_selected_node.position) < 2.5:
 			_start_move_drag("node", null, false, hit)
-			return
-		
-	if _move_selected_segment != null:
-		var to_n1: Vector3 = _move_selected_segment.start_node.position - ray_origin
-		var proj_n1: float = to_n1.dot(ray_dir)
-		if proj_n1 > 0 and (ray_origin + ray_dir * proj_n1).distance_to(_move_selected_segment.start_node.position) < 2.5:
-			_move_selected_node = _move_selected_segment.start_node
-			_move_selected_segment = null
-			_update_move_gizmos()
-			_start_move_drag("node", null, false, hit)
-			return
-		var to_n2: Vector3 = _move_selected_segment.end_node.position - ray_origin
-		var proj_n2: float = to_n2.dot(ray_dir)
-		if proj_n2 > 0 and (ray_origin + ray_dir * proj_n2).distance_to(_move_selected_segment.end_node.position) < 2.5:
-			_move_selected_node = _move_selected_segment.end_node
-			_move_selected_segment = null
-			_update_move_gizmos()
-			_start_move_drag("node", null, false, hit)
-			return
-			
-		var res = RoadOps._get_closest_point_on_curve(hit, _move_selected_segment.curve, _move_selected_segment.curve.get_baked_length())
-		if res["dist"] < 2.5:
-			_start_move_drag("segment", _move_selected_segment, false, hit)
 			return
 
-	var best_node = null
-	var best_d = 5.0
-	for n in RoadGraph.nodes:
-		var to_n: Vector3 = n.position - ray_origin
-		var proj: float = to_n.dot(ray_dir)
-		if proj > 0:
-			var d: float = (ray_origin + ray_dir * proj).distance_to(n.position)
-			if d < best_d:
-				best_d = d
-				best_node = n
-				
+	if _move_selected_segment != null:
+		var seg: RoadSegment = _move_selected_segment
+		var start_node_pos: Vector3 = seg.start_node.position
+		var to_start: Vector3 = start_node_pos - ray_origin
+		var start_proj: float = to_start.dot(ray_dir)
+		if start_proj > 0.0 and (ray_origin + ray_dir * start_proj).distance_to(start_node_pos) < 2.5:
+			_move_selected_node = seg.start_node
+			_move_selected_segment = null
+			_update_move_gizmos()
+			_start_move_drag("node", null, false, hit)
+			return
+
+		var end_node_pos: Vector3 = seg.end_node.position
+		var to_end: Vector3 = end_node_pos - ray_origin
+		var end_proj: float = to_end.dot(ray_dir)
+		if end_proj > 0.0 and (ray_origin + ray_dir * end_proj).distance_to(end_node_pos) < 2.5:
+			_move_selected_node = seg.end_node
+			_move_selected_segment = null
+			_update_move_gizmos()
+			_start_move_drag("node", null, false, hit)
+			return
+
+		var res: Dictionary = RoadOps._get_closest_point_on_curve(hit, seg.curve, seg.curve.get_baked_length())
+		if res["dist"] < 2.5:
+			_start_move_drag("segment", seg, false, hit)
+			return
+
+	var best_node: RoadNode = null
+	var best_node_distance: float = 5.0
+	for node in RoadGraph.nodes:
+		var to_node: Vector3 = node.position - ray_origin
+		var projection: float = to_node.dot(ray_dir)
+		if projection > 0.0:
+			var distance: float = (ray_origin + ray_dir * projection).distance_to(node.position)
+			if distance < best_node_distance:
+				best_node_distance = distance
+				best_node = node
+
 	if best_node != null:
 		_move_selected_node = best_node
 		_move_selected_segment = null
 		_update_move_gizmos()
 		return
-		
-	var best_seg = null
-	var best_seg_dist = 10.0
+
+	var best_segment: RoadSegment = null
+	var best_segment_distance: float = 10.0
 	for seg in RoadGraph.segments:
 		if seg.curve == null: continue
-		var L := seg.curve.get_baked_length()
-		var steps := maxi(8, int(L / 2.0))
+		var length: float = seg.curve.get_baked_length()
+		var steps: int = maxi(8, int(length / 2.0))
 		for i in range(steps + 1):
-			var p: Vector3 = seg.curve.sample_baked((float(i)/steps) * L)
-			var to_p: Vector3 = p - ray_origin
-			var proj: float = to_p.dot(ray_dir)
-			if proj > 0:
-				var d: float = (ray_origin + ray_dir * proj).distance_to(p)
-				if d < best_seg_dist:
-					best_seg_dist = d
-					best_seg = seg
-					
-	if best_seg != null:
-		_move_selected_segment = best_seg
+			var point: Vector3 = seg.curve.sample_baked((float(i) / float(steps)) * length)
+			var to_point: Vector3 = point - ray_origin
+			var projection: float = to_point.dot(ray_dir)
+			if projection > 0.0:
+				var distance: float = (ray_origin + ray_dir * projection).distance_to(point)
+				if distance < best_segment_distance:
+					best_segment_distance = distance
+					best_segment = seg
+
+	if best_segment != null:
+		_move_selected_segment = best_segment
 		_move_selected_node = null
 		_update_move_gizmos()
 		return
@@ -1137,37 +1165,57 @@ func _start_move_drag(target_type: String, target_seg: RoadSegment, is_start: bo
 	_move_drag_target = target_type
 	_move_drag_segment = target_seg
 	_move_drag_node_side = is_start
-	
+
 	_move_backup_curves.clear()
 	_move_backup_nodes.clear()
 	_move_drag_start_handles.clear()
-	
+
 	if target_type == "node":
 		_move_drag_start_node_pos = _move_selected_node.position
-		# Record the mouse start on the node's exact Y plane, not the ground
 		var plane := Plane(Vector3.UP, _move_selected_node.position.y)
 		var cam := get_viewport().get_camera_3d()
-		var from := cam.project_ray_origin(get_viewport().get_mouse_position())
-		var dir := cam.project_ray_normal(get_viewport().get_mouse_position())
-		var hit_3d = plane.intersects_ray(from, dir)
-		if hit_3d != null:
-			_move_drag_start_mouse = hit_3d
+		var from: Vector3 = cam.project_ray_origin(get_viewport().get_mouse_position())
+		var dir: Vector3 = cam.project_ray_normal(get_viewport().get_mouse_position())
+		var plane_hit: Variant = plane.intersects_ray(from, dir)
+		if plane_hit != null:
+			_move_drag_start_mouse = plane_hit
 		else:
 			_move_drag_start_mouse = mouse_hit
-			
+			_move_drag_start_mouse.y = _move_selected_node.position.y
+
 		_move_backup_nodes[_move_selected_node] = _move_selected_node.position
 		for entry in _move_selected_node.segment_ends:
-			var s = entry["segment"]
-			_move_backup_curves[s] = s.curve.duplicate()
+			var seg: RoadSegment = entry["segment"]
+			if seg != null and seg.curve != null:
+				_move_backup_curves[seg] = seg.curve.duplicate()
+
+	elif target_type == "endpoint":
+		if target_seg == null or target_seg.curve == null or target_seg.curve.point_count < 2:
+			_move_is_dragging = false
+			return
+		_move_drag_start_endpoint_pos = target_seg.get_endpoint_position(is_start)
+		_move_backup_curves[target_seg] = target_seg.curve.duplicate()
+		var plane := Plane(Vector3.UP, _move_drag_start_endpoint_pos.y)
+		var cam := get_viewport().get_camera_3d()
+		var from: Vector3 = cam.project_ray_origin(get_viewport().get_mouse_position())
+		var dir: Vector3 = cam.project_ray_normal(get_viewport().get_mouse_position())
+		var plane_hit: Variant = plane.intersects_ray(from, dir)
+		if plane_hit != null:
+			_move_drag_start_mouse = plane_hit
+		else:
+			_move_drag_start_mouse = mouse_hit
+			_move_drag_start_mouse.y = _move_drag_start_endpoint_pos.y
+
 	elif target_type == "handle":
 		_move_backup_curves[_move_drag_segment] = _move_drag_segment.curve.duplicate()
 		if Input.is_key_pressed(KEY_ALT):
-			var other_seg = _find_other_segment_at_node(_move_drag_segment, _move_drag_node_side)
+			var other_seg: RoadSegment = _find_other_segment_at_node(_move_drag_segment, _move_drag_node_side)
 			if other_seg != null:
 				_move_backup_curves[other_seg] = other_seg.curve.duplicate()
+
 	elif target_type == "segment":
 		_move_backup_curves[_move_drag_segment] = _move_drag_segment.curve.duplicate()
-		var last = _move_drag_segment.curve.point_count - 1
+		var last: int = _move_drag_segment.curve.point_count - 1
 		_move_drag_start_handles[_move_drag_segment] = {
 			"out": _move_drag_segment.curve.get_point_out(0),
 			"in": _move_drag_segment.curve.get_point_in(last)
@@ -1175,132 +1223,146 @@ func _start_move_drag(target_type: String, target_seg: RoadSegment, is_start: bo
 
 func _move_drag_update() -> void:
 	if not _move_is_dragging: return
-	var plane_y = _move_selected_node.position.y if _move_selected_node != null else 0.0
+
+	var plane_y: float = 0.0
+	if _move_drag_target in ["endpoint", "handle"] and _move_drag_segment != null:
+		plane_y = _move_drag_segment.get_endpoint_position(_move_drag_node_side).y
+	elif _move_drag_target == "segment" and _move_drag_segment != null:
+		plane_y = (_move_drag_segment.get_endpoint_position(true).y + _move_drag_segment.get_endpoint_position(false).y) * 0.5
+	elif _move_selected_node != null:
+		plane_y = _move_selected_node.position.y
+
 	var hit_raw: Variant = _ground_hit(plane_y)
 	if hit_raw == null: return
 	var hit: Vector3 = hit_raw
-	
+
 	if _move_drag_target == "node":
-		var delta = hit - _move_drag_start_mouse
-		var new_pos = _move_drag_start_node_pos + delta
+		var delta: Vector3 = hit - _move_drag_start_mouse
+		delta.y = 0.0
+		var new_pos: Vector3 = _move_drag_start_node_pos + delta
 		_move_selected_node.position = new_pos
-		
+		RoadSegment.clear_node_pillar(_move_selected_node)
+
+		# Translate each physical endpoint by the same delta instead of snapping
+		# it to the logical node center. This preserves any existing port offset.
 		for entry in _move_selected_node.segment_ends:
-			var s = entry["segment"]
-			RoadSegment.clear_node_pillar(_move_selected_node)
-			RoadSegment.clear_node_pillar(s.start_node)
-			RoadSegment.clear_node_pillar(s.end_node)
-		
-		for entry in _move_selected_node.segment_ends:
-			var s = entry["segment"]
-			var is_start = entry["is_start"]
-			var last = s.curve.point_count - 1
-			if is_start:
-				s.curve.set_point_position(0, new_pos)
-			else:
-				s.curve.set_point_position(last, new_pos)
-			s.rebuild_mesh()
-			_rebuild_neighbours(s.start_node, s)
-			_rebuild_neighbours(s.end_node, s)
+			var seg: RoadSegment = entry["segment"]
+			if seg == null or seg.curve == null: continue
+			var is_start: bool = bool(entry["is_start"])
+			var backup_curve: Curve3D = _move_backup_curves.get(seg)
+			if backup_curve == null or backup_curve.point_count == 0: continue
+			var point_index: int = 0 if is_start else backup_curve.point_count - 1
+			seg.curve.set_point_position(point_index, backup_curve.get_point_position(point_index) + delta)
+			RoadSegment.clear_node_pillar(seg.start_node)
+			RoadSegment.clear_node_pillar(seg.end_node)
+			seg.rebuild_mesh()
+			_rebuild_neighbours(seg.start_node, seg)
+			_rebuild_neighbours(seg.end_node, seg)
 		_update_move_gizmos()
-			
+
+	elif _move_drag_target == "endpoint":
+		var delta: Vector3 = hit - _move_drag_start_mouse
+		delta.y = 0.0 # Phase 2 keeps endpoint editing horizontal; elevation remains unchanged.
+		var new_endpoint_pos: Vector3 = _move_drag_start_endpoint_pos + delta
+		var seg: RoadSegment = _move_drag_segment
+		var point_index: int = 0 if _move_drag_node_side else seg.curve.point_count - 1
+		seg.curve.set_point_position(point_index, new_endpoint_pos)
+		RoadSegment.clear_node_pillar(seg.start_node)
+		RoadSegment.clear_node_pillar(seg.end_node)
+		seg.rebuild_mesh()
+		_rebuild_neighbours(seg.start_node, seg)
+		_rebuild_neighbours(seg.end_node, seg)
+		_update_move_gizmos()
+
 	elif _move_drag_target == "handle":
-		var node_pos = _move_drag_segment.start_node.position if _move_drag_node_side else _move_drag_segment.end_node.position
-		var last = _move_drag_segment.curve.point_count - 1
-		var cur_handle = _move_drag_segment.curve.get_point_out(0) if _move_drag_node_side else _move_drag_segment.curve.get_point_in(last)
-		var length = cur_handle.length()
-		
+		var endpoint_pos: Vector3 = _move_drag_segment.get_endpoint_position(_move_drag_node_side)
+		var last: int = _move_drag_segment.curve.point_count - 1
+		var cur_handle: Vector3 = _move_drag_segment.curve.get_point_out(0) if _move_drag_node_side else _move_drag_segment.curve.get_point_in(last)
+		var length: float = cur_handle.length()
+
 		if length < 0.1:
-			var other_node = _move_drag_segment.end_node if _move_drag_node_side else _move_drag_segment.start_node
-			length = node_pos.distance_to(other_node.position) / 3.0
-			cur_handle = (other_node.position - node_pos).normalized() * length
-			
-		var dir = (hit - node_pos).normalized()
-		var new_handle = dir * length
-		
-		# Preserve Y slope for the dragged handle
-		var orig_xz = Vector2(cur_handle.x, cur_handle.z).length()
-		var orig_y = absf(cur_handle.y)
-		var target_xz = Vector2(new_handle.x, new_handle.z).length()
+			var other_endpoint: Vector3 = _move_drag_segment.get_endpoint_position(not _move_drag_node_side)
+			length = endpoint_pos.distance_to(other_endpoint) / 3.0
+			var tangent: Vector3 = _move_drag_segment.get_endpoint_outward_tangent(_move_drag_node_side)
+			cur_handle = tangent * length
+
+		var dir: Vector3 = (hit - endpoint_pos).normalized()
+		if dir.length_squared() < 0.0001: return
+		var new_handle: Vector3 = dir * length
+
+		# Preserve the original grade contribution while rotating the handle in XZ.
+		var orig_xz: float = Vector2(cur_handle.x, cur_handle.z).length()
+		var orig_y: float = absf(cur_handle.y)
+		var target_xz: float = Vector2(new_handle.x, new_handle.z).length()
 		if orig_xz > 0.01 and target_xz > 0.01:
-			var new_y = orig_y * (target_xz / orig_xz) * signf(cur_handle.y)
+			var new_y: float = orig_y * (target_xz / orig_xz) * signf(cur_handle.y)
 			new_handle.y = new_y
-			
 		new_handle = new_handle.normalized() * length
-		
+
 		if _move_drag_node_side:
 			_move_drag_segment.curve.set_point_out(0, new_handle)
 		else:
 			_move_drag_segment.curve.set_point_in(last, new_handle)
 		_move_drag_segment.rebuild_mesh()
-		
+
 		if Input.is_key_pressed(KEY_ALT):
-			var other_seg = _find_other_segment_at_node(_move_drag_segment, _move_drag_node_side)
+			var junction_node: RoadNode = _move_drag_segment.start_node if _move_drag_node_side else _move_drag_segment.end_node
+			var other_seg: RoadSegment = _find_other_segment_at_node(_move_drag_segment, _move_drag_node_side)
 			if other_seg != null:
-				var o_last = other_seg.curve.point_count - 1
-				var o_handle = other_seg.curve.get_point_in(o_last) if _move_drag_node_side else other_seg.curve.get_point_out(0)
-				var o_len = o_handle.length()
-				
-				if o_len < 0.1:
-					var o_node_pos = other_seg.start_node.position if _move_drag_node_side else other_seg.end_node.position
-					var o_other = other_seg.end_node if _move_drag_node_side else other_seg.start_node
-					o_len = o_node_pos.distance_to(o_other.position) / 3.0
-					o_handle = (o_other.position - o_node_pos).normalized() * o_len
-				
-				var o_dir = -dir
-				var new_o_handle = o_dir * o_len
-				
-				# Preserve Y slope for the mirrored handle
-				var o_orig_xz = Vector2(o_handle.x, o_handle.z).length()
-				var o_orig_y = absf(o_handle.y)
-				var o_target_xz = Vector2(new_o_handle.x, new_o_handle.z).length()
-				if o_orig_xz > 0.01 and o_target_xz > 0.01:
-					var o_new_y = o_orig_y * (o_target_xz / o_orig_xz) * signf(o_handle.y)
-					new_o_handle.y = o_new_y
-				
-				new_o_handle = new_o_handle.normalized() * o_len
-				
-				if _move_drag_node_side:
-					other_seg.curve.set_point_in(o_last, new_o_handle)
+				var other_is_start: bool = other_seg.start_node == junction_node
+				var other_last: int = other_seg.curve.point_count - 1
+				var other_handle: Vector3 = other_seg.curve.get_point_out(0) if other_is_start else other_seg.curve.get_point_in(other_last)
+				var other_length: float = other_handle.length()
+				var other_endpoint_pos: Vector3 = other_seg.get_endpoint_position(other_is_start)
+				var other_other_endpoint: Vector3 = other_seg.get_endpoint_position(not other_is_start)
+				if other_length < 0.1:
+					other_length = other_endpoint_pos.distance_to(other_other_endpoint) / 3.0
+					other_handle = other_seg.get_endpoint_outward_tangent(other_is_start) * other_length
+
+				var mirrored_handle: Vector3 = -dir * other_length
+				var other_orig_xz: float = Vector2(other_handle.x, other_handle.z).length()
+				var other_orig_y: float = absf(other_handle.y)
+				var other_target_xz: float = Vector2(mirrored_handle.x, mirrored_handle.z).length()
+				if other_orig_xz > 0.01 and other_target_xz > 0.01:
+					mirrored_handle.y = other_orig_y * (other_target_xz / other_orig_xz) * signf(other_handle.y)
+				mirrored_handle = mirrored_handle.normalized() * other_length
+
+				if other_is_start:
+					other_seg.curve.set_point_out(0, mirrored_handle)
 				else:
-					other_seg.curve.set_point_out(0, new_o_handle)
+					other_seg.curve.set_point_in(other_last, mirrored_handle)
 				other_seg.rebuild_mesh()
+
 		_update_move_gizmos()
-				
+
 	elif _move_drag_target == "segment":
-		var s = _move_drag_segment
-		var p0 = s.start_node.position
-		var p3 = s.end_node.position
-		var chord = p3 - p0
-		var chord_len = chord.length()
+		var seg: RoadSegment = _move_drag_segment
+		var p0: Vector3 = seg.get_endpoint_position(true)
+		var p3: Vector3 = seg.get_endpoint_position(false)
+		var chord: Vector3 = p3 - p0
+		var chord_len: float = chord.length()
 		if chord_len < 0.1: return
-		var chord_dir = chord.normalized()
-		var perp = Vector3(-chord_dir.z, 0, chord_dir.x)
-		
-		var to_mouse = hit - p0
-		var offset = to_mouse.dot(perp)
-		
-		var start_handles = _move_drag_start_handles[s]
-		var orig_offset = start_handles["out"].dot(perp)
-		
-		var delta_offset = offset - orig_offset
-		var h_offset = perp * delta_offset * 1.5
-		
-		var last = s.curve.point_count - 1
-		var new_out = start_handles["out"] + h_offset
-		var new_in = start_handles["in"] + h_offset
-		
-		var max_h = chord_len / 3.0
-		if new_out.length() > max_h:
-			new_out = new_out.normalized() * max_h
-		if new_in.length() > max_h:
-			new_in = new_in.normalized() * max_h
-			
-		s.curve.set_point_out(0, new_out)
-		s.curve.set_point_in(last, new_in)
-		s.rebuild_mesh()
-		_rebuild_neighbours(s.start_node, s)
-		_rebuild_neighbours(s.end_node, s)
+		var chord_dir: Vector3 = chord.normalized()
+		var perp: Vector3 = Vector3(-chord_dir.z, 0.0, chord_dir.x)
+		var to_mouse: Vector3 = hit - p0
+		var offset: float = to_mouse.dot(perp)
+		var start_handles: Dictionary = _move_drag_start_handles[seg]
+		var orig_offset: float = start_handles["out"].dot(perp)
+		var delta_offset: float = offset - orig_offset
+		var handle_offset: Vector3 = perp * delta_offset * 1.5
+		var last: int = seg.curve.point_count - 1
+		var new_out: Vector3 = start_handles["out"] + handle_offset
+		var new_in: Vector3 = start_handles["in"] + handle_offset
+		var max_handle: float = chord_len / 3.0
+		if new_out.length() > max_handle:
+			new_out = new_out.normalized() * max_handle
+		if new_in.length() > max_handle:
+			new_in = new_in.normalized() * max_handle
+		seg.curve.set_point_out(0, new_out)
+		seg.curve.set_point_in(last, new_in)
+		seg.rebuild_mesh()
+		_rebuild_neighbours(seg.start_node, seg)
+		_rebuild_neighbours(seg.end_node, seg)
 		_update_move_gizmos()
 
 func _move_click_released() -> void:
@@ -1368,40 +1430,64 @@ func _find_other_segment_at_node(seg: RoadSegment, is_start: bool) -> RoadSegmen
 			return s
 	return null
 
+func _move_port_handle_position(seg: RoadSegment, is_start: bool) -> Vector3:
+	if seg == null:
+		return Vector3.ZERO
+	var endpoint_pos: Vector3 = seg.get_endpoint_position(is_start)
+	var tangent: Vector3 = seg.get_endpoint_outward_tangent(is_start)
+	tangent.y = 0.0
+	if tangent.length_squared() < 0.0001:
+		var other_endpoint: Vector3 = seg.get_endpoint_position(not is_start)
+		tangent = other_endpoint - endpoint_pos
+		tangent.y = 0.0
+	if tangent.length_squared() < 0.0001:
+		return endpoint_pos
+	return endpoint_pos + tangent.normalized() * MOVE_PORT_HANDLE_OFFSET
+
+
 func _update_move_gizmos() -> void:
 	_clear_move_gizmos()
-	
+
 	if _move_selected_node != null:
 		_add_gizmo(_move_selected_node.position, Color.GREEN, 1.0)
 		for entry in _move_selected_node.segment_ends:
-			var seg = entry["segment"]
-			var is_start = entry["is_start"]
-			var last = seg.curve.point_count - 1
-			var other_node = seg.end_node if is_start else seg.start_node
-			
-			var handle_vec = seg.curve.get_point_out(0) if is_start else seg.curve.get_point_in(last)
+			var seg: RoadSegment = entry["segment"]
+			var is_start: bool = bool(entry["is_start"])
+			if seg == null or seg.curve == null or seg.curve.point_count < 2:
+				continue
+
+			var endpoint_pos: Vector3 = seg.get_endpoint_position(is_start)
+			var port_handle_pos: Vector3 = _move_port_handle_position(seg, is_start)
+			_add_gizmo(port_handle_pos, Color.ORANGE, 0.75)
+			_add_line_gizmo(endpoint_pos, port_handle_pos, Color.ORANGE)
+
+			var last: int = seg.curve.point_count - 1
+			var handle_vec: Vector3 = seg.curve.get_point_out(0) if is_start else seg.curve.get_point_in(last)
 			if handle_vec.length_squared() < 0.01:
-				handle_vec = (other_node.position - _move_selected_node.position) / 3.0
-					
-			var handle_pos = _move_selected_node.position + handle_vec
+				var tangent: Vector3 = seg.get_endpoint_outward_tangent(is_start)
+				handle_vec = tangent * (endpoint_pos.distance_to(seg.get_endpoint_position(not is_start)) / 3.0)
+			var handle_pos: Vector3 = endpoint_pos + handle_vec
 			_add_gizmo(handle_pos, Color.CYAN, 0.7)
-			_add_line_gizmo(_move_selected_node.position, handle_pos, Color.CYAN)
-				
+			_add_line_gizmo(endpoint_pos, handle_pos, Color.CYAN)
+
 	elif _move_selected_segment != null:
-		var last = _move_selected_segment.curve.point_count - 1
-		var p0 = _move_selected_segment.start_node.position
-		var p3 = _move_selected_segment.end_node.position
+		var seg: RoadSegment = _move_selected_segment
+		if seg.curve == null or seg.curve.point_count < 2:
+			return
+		var last: int = seg.curve.point_count - 1
+		var p0: Vector3 = seg.get_endpoint_position(true)
+		var p3: Vector3 = seg.get_endpoint_position(false)
 		_add_gizmo(p0, Color.GREEN, 1.0)
 		_add_gizmo(p3, Color.GREEN, 1.0)
-		
-		var h_out = _move_selected_segment.curve.get_point_out(0)
-		var h_in = _move_selected_segment.curve.get_point_in(last)
-		
-		if h_out.length_squared() < 0.01: h_out = (p3 - p0) / 3.0
-		if h_in.length_squared() < 0.01: h_in = (p0 - p3) / 3.0
-			
-		var h_pos_out = p0 + h_out
-		var h_pos_in = p3 + h_in
+
+		var h_out: Vector3 = seg.curve.get_point_out(0)
+		var h_in: Vector3 = seg.curve.get_point_in(last)
+		if h_out.length_squared() < 0.01:
+			h_out = seg.get_endpoint_outward_tangent(true) * (p0.distance_to(p3) / 3.0)
+		if h_in.length_squared() < 0.01:
+			h_in = seg.get_endpoint_outward_tangent(false) * (p0.distance_to(p3) / 3.0)
+		var h_pos_out: Vector3 = p0 + h_out
+		var h_pos_in: Vector3 = p3 + h_in
 		_add_gizmo(h_pos_out, Color.CYAN, 0.7)
 		_add_gizmo(h_pos_in, Color.CYAN, 0.7)
 		_add_line_gizmo(p0, h_pos_out, Color.CYAN)
