@@ -77,3 +77,36 @@ func node_by_id(nid: int) -> RoadNode:
 		if n.id == nid:
 			return n
 	return null
+
+
+# Diagnostic for the endpoint-abstraction migration. A zero-offset baseline
+# should return an empty array. Each issue describes one segment endpoint
+# whose Curve3D point does not coincide with its logical RoadNode position.
+func get_endpoint_alignment_issues(tolerance: float = 0.01) -> Array[Dictionary]:
+	var issues: Array[Dictionary] = []
+	var safe_tolerance: float = maxf(0.0, tolerance)
+
+	for seg in segments:
+		if seg == null or seg.curve == null or seg.curve.point_count == 0:
+			continue
+
+		var endpoints: Array[Dictionary] = [
+			{ "name": "start", "is_start": true, "node": seg.start_node },
+			{ "name": "end", "is_start": false, "node": seg.end_node },
+		]
+		for endpoint in endpoints:
+			var endpoint_node: RoadNode = endpoint["node"]
+			if endpoint_node == null:
+				continue
+			var is_start: bool = bool(endpoint["is_start"])
+			var offset: Vector3 = seg.get_endpoint_offset(is_start)
+			var error: float = offset.length()
+			if error > safe_tolerance:
+				issues.append({
+					"segment_uid": seg.uid,
+					"endpoint": endpoint["name"],
+					"node_id": endpoint_node.id,
+					"offset": offset,
+					"distance": error,
+				})
+	return issues

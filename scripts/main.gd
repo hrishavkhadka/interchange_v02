@@ -190,6 +190,15 @@ func _input(event: InputEvent) -> void:
 			print("[level] quick-load result: ", ok)
 			get_viewport().set_input_as_handled()
 			return
+		# temporary start
+		if ke.keycode == KEY_F11:
+			var issues := RoadGraph.get_endpoint_alignment_issues()
+			print("[endpoint] misaligned: ", issues.size())
+			for issue in issues:
+				print(issue)
+			get_viewport().set_input_as_handled()
+			return
+		# temporary end
 		if GameState.is_build():
 			match ke.keycode:
 				KEY_1: _builder.set_road_type_index(0)

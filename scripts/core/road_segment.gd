@@ -28,6 +28,62 @@ func length() -> float:
 		return 0.0
 	return curve.get_baked_length()
 
+
+# Returns the physical endpoint of this segment in the same coordinate space
+# used by Curve3D and RoadNode.position. This intentionally does NOT assume
+# that the endpoint is located at the logical node center.
+func get_endpoint_position(is_start: bool) -> Vector3:
+	if curve != null and curve.point_count > 0:
+		var point_index: int = 0 if is_start else curve.point_count - 1
+		return curve.get_point_position(point_index)
+
+	var endpoint_node: RoadNode = start_node if is_start else end_node
+	if endpoint_node != null:
+		return endpoint_node.position
+	return Vector3.ZERO
+
+
+# Returns a direction from the physical endpoint INTO this road segment.
+# At the start this follows the outgoing Bezier handle; at the end it follows
+# the incoming handle back into the segment. The Y component is preserved so
+# callers can account for road grade when needed.
+func get_endpoint_outward_tangent(is_start: bool) -> Vector3:
+	if curve == null or curve.point_count < 2:
+		return Vector3.ZERO
+
+	var last_index: int = curve.point_count - 1
+	var handle: Vector3 = curve.get_point_out(0) if is_start else curve.get_point_in(last_index)
+	if handle.length_squared() > 0.001:
+		return handle.normalized()
+
+	# A zero handle is valid for straight segments. Sample a short distance
+	# into the curve to obtain the endpoint direction without relying on the
+	# logical node-to-node chord (which will cease to be valid for offsets).
+	var baked_length: float = curve.get_baked_length()
+	if baked_length <= 0.0001:
+		return Vector3.ZERO
+	var sample_distance: float = minf(0.1, baked_length)
+	var sample_distance_from_start: float = sample_distance if is_start else maxf(0.0, baked_length - sample_distance)
+	var sample_position: Vector3 = curve.sample_baked(sample_distance_from_start)
+	var endpoint_position: Vector3 = get_endpoint_position(is_start)
+	var direction: Vector3 = sample_position - endpoint_position
+	if direction.length_squared() <= 0.000001:
+		return Vector3.ZERO
+	return direction.normalized()
+
+
+# Signed 3D displacement from the logical node center to this segment's
+# physical endpoint. Existing roads should report Vector3.ZERO here.
+func get_endpoint_offset(is_start: bool) -> Vector3:
+	var endpoint_node: RoadNode = start_node if is_start else end_node
+	if endpoint_node == null:
+		return Vector3.ZERO
+	return get_endpoint_position(is_start) - endpoint_node.position
+
+
+func get_endpoint_alignment_error(is_start: bool) -> float:
+	return get_endpoint_offset(is_start).length()
+
 func avg_abs_height() -> float:
 	if curve == null:
 		return 0.0

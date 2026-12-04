@@ -25,6 +25,28 @@ func degree() -> int:
 func add_segment_end(seg: RoadSegment, is_start: bool) -> void:
 	segment_ends.append({ "segment": seg, "is_start": is_start })
 
+
+# Connection helpers keep callers from assuming every road endpoint is at
+# this node's logical center. The segment curve is the source of truth for
+# the physical connection position and direction.
+func get_connection_position(seg: RoadSegment, is_start: bool) -> Vector3:
+	if seg == null:
+		return position
+	return seg.get_endpoint_position(is_start)
+
+
+func get_connection_outward_tangent(seg: RoadSegment, is_start: bool) -> Vector3:
+	if seg == null:
+		return Vector3.ZERO
+	return seg.get_endpoint_outward_tangent(is_start)
+
+
+func get_connection_offset(seg: RoadSegment, is_start: bool) -> Vector3:
+	if seg == null:
+		return Vector3.ZERO
+	return seg.get_endpoint_offset(is_start)
+
+
 func is_pass_through() -> bool:
 	if forced_junction:
 		return false
@@ -36,39 +58,15 @@ func is_pass_through() -> bool:
 		var seg: RoadSegment = e["segment"]
 		if seg == null or seg.curve == null:
 			return false
-		
-		var d: Vector3
-		if e["is_start"]:
-			d = _get_tangent_at_start(seg.curve)
-		else:
-			d = -_get_tangent_at_end(seg.curve)
-			
+
+		var d: Vector3 = get_connection_outward_tangent(seg, bool(e["is_start"]))
 		d.y = 0.0
 		if d.length_squared() < 0.01:
 			return false
 		dirs.append(d.normalized())
-		
+
 	var ang: float = dirs[0].angle_to(dirs[1])
 	return ang > deg_to_rad(PASS_THROUGH_ANGLE_DEG)
-
-static func _get_tangent_at_start(curve: Curve3D) -> Vector3:
-	var out = curve.get_point_out(0)
-	if out.length_squared() > 0.001:
-		return out.normalized()
-	if curve.point_count > 1:
-		return (curve.get_point_position(1) - curve.get_point_position(0)).normalized()
-	return Vector3.FORWARD
-
-static func _get_tangent_at_end(curve: Curve3D) -> Vector3:
-	var last = curve.point_count - 1
-	if last < 0:
-		return Vector3.FORWARD
-	var in_h = curve.get_point_in(last)
-	if in_h.length_squared() > 0.001:
-		return -in_h.normalized()
-	if last > 0:
-		return (curve.get_point_position(last) - curve.get_point_position(last - 1)).normalized()
-	return Vector3.FORWARD
 
 func total_demand() -> int:
 	var s := 0
