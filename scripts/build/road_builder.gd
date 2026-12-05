@@ -12,6 +12,7 @@ const WAYPOINT_SPACING_LANES: float = 30.0
 const DEMOLISH_PICK_RADIUS: float = 3.5
 const WAYPOINT_ABSORB_RADIUS: float = 5.0
 const MOVE_PORT_HANDLE_OFFSET: float = 2.0
+const MOVE_VERTICAL_CLEARANCE: float = 5.0
 
 const ROAD_TYPE_DEFS := [
 	{ "id": "f",        "name": "1-lane one-way",  "layout": "F" },
@@ -1394,32 +1395,97 @@ func _move_click_released() -> void:
 
 func _is_move_valid(moved_segments: Array) -> bool:
 	for s1 in moved_segments:
-		var hw1 = s1.road_type.total_width() * 0.5
-		var len1 = s1.curve.get_baked_length()
-		var steps1 = maxi(4, int(len1 / 5.0))
-		
+		if s1 == null or s1.curve == null or s1.road_type == null:
+			continue
+
+		var hw1: float = s1.road_type.total_width() * 0.5
+		var len1: float = s1.curve.get_baked_length()
+		var steps1: int = maxi(4, int(len1 / 5.0))
+
 		for s2 in RoadGraph.segments:
-			if s1 == s2 or s2 in moved_segments: continue
-			if s1.start_node == s2.start_node or s1.start_node == s2.end_node: continue
-			if s1.end_node == s2.start_node or s1.end_node == s2.end_node: continue
-			
-			var hw2 = s2.road_type.total_width() * 0.5
-			var len2 = s2.curve.get_baked_length()
-			var steps2 = maxi(4, int(len2 / 5.0))
-			
+			if s2 == null or s2.curve == null or s2.road_type == null:
+				continue
+			if s1 == s2 or s2 in moved_segments:
+				continue
+			if s1.start_node == s2.start_node or s1.start_node == s2.end_node:
+				continue
+			if s1.end_node == s2.start_node or s1.end_node == s2.end_node:
+				continue
+
+			var hw2: float = s2.road_type.total_width() * 0.5
+			var combined_half_width: float = hw1 + hw2 - 0.01
+			var len2: float = s2.curve.get_baked_length()
+			var steps2: int = maxi(4, int(len2 / 5.0))
+
 			for i in range(steps1):
-				var a0 = s1.curve.sample_baked((float(i)/steps1) * len1)
-				var a1 = s1.curve.sample_baked((float(i+1)/steps1) * len1)
+				var a0: Vector3 = s1.curve.sample_baked((float(i) / float(steps1)) * len1)
+				var a1: Vector3 = s1.curve.sample_baked((float(i + 1) / float(steps1)) * len1)
 				for j in range(steps2):
-					var b0 = s2.curve.sample_baked((float(j)/steps2) * len2)
-					var b1 = s2.curve.sample_baked((float(j+1)/steps2) * len2)
-					var d = RoadOps._seg_seg_min_dist_2d(
-						Vector2(a0.x, a0.z), Vector2(a1.x, a1.z),
-						Vector2(b0.x, b0.z), Vector2(b1.x, b1.z)
-					)
-					if d < hw1 + hw2 - 0.01:
+					var b0: Vector3 = s2.curve.sample_baked((float(j) / float(steps2)) * len2)
+					var b1: Vector3 = s2.curve.sample_baked((float(j + 1) / float(steps2)) * len2)
+
+					var closest: Dictionary = _get_segment_pair_closest_points_2d(a0, a1, b0, b1)
+					if float(closest["distance"]) >= combined_half_width:
+						continue
+
+					# A plan-view overlap is only a collision when the road surfaces
+					# are vertically close. This matches the 5 m clearance rule used
+					# by RoadOps.is_placement_valid(). Without this, wide roads can
+					# falsely collide with bridges or ramps passing above/below them.
+					if float(closest["height_difference"]) < MOVE_VERTICAL_CLEARANCE:
 						return false
 	return true
+
+
+func _get_segment_pair_closest_points_2d(a0: Vector3, a1: Vector3, b0: Vector3, b1: Vector3) -> Dictionary:
+	var a0_xz := Vector2(a0.x, a0.z)
+	var a1_xz := Vector2(a1.x, a1.z)
+	var b0_xz := Vector2(b0.x, b0.z)
+	var b1_xz := Vector2(b1.x, b1.z)
+
+	var intersection: Variant = RoadOps._seg_intersect_2d(a0_xz, a1_xz, b0_xz, b1_xz)
+	var best_t_a: float = 0.0
+	var best_t_b: float = 0.0
+
+	if intersection != null:
+		var intersection_point: Vector2 = intersection
+		best_t_a = _point_segment_parameter_2d(intersection_point, a0_xz, a1_xz)
+		best_t_b = _point_segment_parameter_2d(intersection_point, b0_xz, b1_xz)
+	else:
+		# For non-intersecting 2D segments, the closest pair is an endpoint
+		# projected onto the opposite segment.
+		var candidates: Array[Vector2] = [
+			Vector2(0.0, _point_segment_parameter_2d(a0_xz, b0_xz, b1_xz)),
+			Vector2(1.0, _point_segment_parameter_2d(a1_xz, b0_xz, b1_xz)),
+			Vector2(_point_segment_parameter_2d(b0_xz, a0_xz, a1_xz), 0.0),
+			Vector2(_point_segment_parameter_2d(b1_xz, a0_xz, a1_xz), 1.0),
+		]
+		var best_distance_squared: float = INF
+		for candidate in candidates:
+			var point_a: Vector2 = a0_xz.lerp(a1_xz, candidate.x)
+			var point_b: Vector2 = b0_xz.lerp(b1_xz, candidate.y)
+			var distance_squared: float = point_a.distance_squared_to(point_b)
+			if distance_squared < best_distance_squared:
+				best_distance_squared = distance_squared
+				best_t_a = candidate.x
+				best_t_b = candidate.y
+
+	var closest_a_y: float = lerpf(a0.y, a1.y, best_t_a)
+	var closest_b_y: float = lerpf(b0.y, b1.y, best_t_b)
+	var closest_a_xz: Vector2 = a0_xz.lerp(a1_xz, best_t_a)
+	var closest_b_xz: Vector2 = b0_xz.lerp(b1_xz, best_t_b)
+	return {
+		"distance": closest_a_xz.distance_to(closest_b_xz),
+		"height_difference": absf(closest_a_y - closest_b_y),
+	}
+
+
+func _point_segment_parameter_2d(point: Vector2, start: Vector2, end: Vector2) -> float:
+	var segment: Vector2 = end - start
+	var length_squared: float = segment.length_squared()
+	if length_squared < 0.000001:
+		return 0.0
+	return clampf((point - start).dot(segment) / length_squared, 0.0, 1.0)
 
 func _find_other_segment_at_node(seg: RoadSegment, is_start: bool) -> RoadSegment:
 	var node = seg.start_node if is_start else seg.end_node
