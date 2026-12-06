@@ -92,10 +92,10 @@ func get_visual_inset_distance(is_start: bool) -> float:
 	if curve == null:
 		return 0.0
 	var endpoint_node: RoadNode = start_node if is_start else end_node
-	if _is_pure_waypoint(endpoint_node):
+	if _is_pure_waypoint(endpoint_node) or endpoint_node == null:
 		return 0.0
-	var curve_length: float = curve.get_baked_length()
-	return minf(RoadMesh.VISUAL_INSET, curve_length / 3.0)
+	var boundary_data: Dictionary = JunctionBoundaryCalculator.get_port_data(endpoint_node, self, is_start)
+	return float(boundary_data.get("depth", minf(RoadMesh.VISUAL_INSET, curve.get_baked_length() * 0.4)))
 
 func avg_abs_height() -> float:
 	if curve == null:
@@ -184,7 +184,7 @@ func _do_rebuild() -> void:
 static func _is_pure_waypoint(node: RoadNode) -> bool:
 	if node == null:
 		return false
-	return node.is_pass_through()
+	return node.is_waypoint and not node.forced_junction
 
 func _ensure_mesh_instance() -> void:
 	if _mesh_instance != null:

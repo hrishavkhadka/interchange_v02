@@ -23,15 +23,15 @@ func _rebuild() -> void:
 	arcs_by_node.clear()
 	conflicting_lanes.clear()
 
-	var trims := _compute_node_trims()
+	var trims := _compute_port_trims()
 
 	for seg in RoadGraph.segments:
 		if seg.road_type == null or seg.curve == null:
 			continue
 		if seg.start_node == null or seg.end_node == null:
 			continue
-		var start_trim: float = trims.get(seg.start_node.id, 0.0)
-		var end_trim: float = trims.get(seg.end_node.id, 0.0)
+		var start_trim: float = trims.get(_port_trim_key(seg, true), 0.0)
+		var end_trim: float = trims.get(_port_trim_key(seg, false), 0.0)
 		var layout: LaneLayout = seg.road_type.layout()
 		for i in layout.size():
 			var dir: String = layout.lanes[i]
@@ -47,38 +47,29 @@ func _rebuild() -> void:
 
 	lanes_changed.emit()
 
-func _compute_node_trims() -> Dictionary:
+func _compute_port_trims() -> Dictionary:
 	var trims: Dictionary = {}
 	for node in RoadGraph.nodes:
-		var ends: Array = node.segment_ends
-		if ends.size() < 2:
-			trims[node.id] = 0.0
+		if node == null or node.segment_ends.size() < 2 or node.is_pass_through():
 			continue
-		var min_angle: float = PI
-		for i in ends.size():
-			for j in range(i + 1, ends.size()):
-				var e1: Dictionary = ends[i]
-				var e2: Dictionary = ends[j]
-				var s1: RoadSegment = e1["segment"]
-				var s2: RoadSegment = e2["segment"]
-				var d1: Vector3 = _outward_dir(s1, e1["is_start"], node)
-				var d2: Vector3 = _outward_dir(s2, e2["is_start"], node)
-				if d1.length_squared() < 0.01 or d2.length_squared() < 0.01:
-					continue
-				var ang: float = d1.angle_to(d2)
-				if ang < min_angle:
-					min_angle = ang
-		var factor: float = LaneBuilder.trim_factor_for_angle(min_angle)
-		var max_half_width: float = 0.0
-		for e in ends:
-			var s: RoadSegment = e["segment"]
-			if s.road_type == null:
+		# Generated waypoints are intermediate geometry, not junction boundaries.
+		# Keeping lanes untrimmed here makes individual lane snapping available
+		# continuously through the waypoint.
+		if node.is_waypoint and not node.forced_junction:
+			continue
+		for entry in node.segment_ends:
+			var connection: Dictionary = entry
+			var segment_value: Variant = connection.get("segment")
+			if not is_instance_valid(segment_value):
 				continue
-			var hw: float = s.road_type.total_width() * 0.5
-			if hw > max_half_width:
-				max_half_width = hw
-		trims[node.id] = factor * max_half_width
+			var segment: RoadSegment = segment_value
+			var is_start: bool = bool(connection.get("is_start", false))
+			var data: Dictionary = JunctionBoundaryCalculator.get_port_data(node, segment, is_start)
+			trims[_port_trim_key(segment, is_start)] = float(data.get("depth", 0.0))
 	return trims
+
+static func _port_trim_key(segment: RoadSegment, is_start: bool) -> String:
+	return "%d:%s" % [segment.get_instance_id(), "start" if is_start else "end"]
 
 static func _outward_dir(seg: RoadSegment, is_start: bool, node: RoadNode) -> Vector3:
 	if seg == null or seg.curve == null:

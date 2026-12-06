@@ -27,14 +27,20 @@ static func build_lane_curve(
 	if total_length < 0.1:
 		return null
 
-	var max_trim: float = total_length * 0.45
-	var trim_start: float = minf(start_trim, max_trim)
-	var trim_end: float = minf(end_trim, max_trim)
+	# Junction boundaries are computed per physical port and already capped at
+	# 40% of this segment. If two close junctions compete for the same short
+	# segment, scale both trims proportionally while preserving a usable lane
+	# centreline instead of abruptly resetting both trims to zero.
+	var max_trim_per_end: float = total_length * 0.40
+	var trim_start: float = clampf(start_trim, 0.0, max_trim_per_end)
+	var trim_end: float = clampf(end_trim, 0.0, max_trim_per_end)
+	var available_trim: float = maxf(0.0, total_length - 1.0)
+	var requested_trim: float = trim_start + trim_end
+	if requested_trim > available_trim and requested_trim > 0.0001:
+		var scale: float = available_trim / requested_trim
+		trim_start *= scale
+		trim_end *= scale
 	var usable: float = total_length - trim_start - trim_end
-	if usable < 1.0:
-		trim_start = 0.0
-		trim_end = 0.0
-		usable = total_length
 	if usable < 0.1:
 		return null
 

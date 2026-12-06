@@ -266,8 +266,10 @@ func _click_end_straight() -> void:
 		_start_snap_target.clear()
 		_end_snap_target.clear()
 		return
-	_absorb_target_waypoints(start_node, _start_snap_target, curve, true, half_width)
-	_absorb_target_waypoints(end_node, _end_snap_target, curve, false, half_width)
+	_absorb_target_waypoints(start_node, _start_snap_target, curve, true, half_width, end_node)
+	_absorb_target_waypoints(end_node, _end_snap_target, curve, false, half_width, start_node)
+	_promote_target_waypoint_to_junction(start_node)
+	_promote_target_waypoint_to_junction(end_node)
 	_start_snap_target.clear()
 	_end_snap_target.clear()
 	_create_straight_chain_with_ports(start_node, end_node, road_type, _p_start, _p_end)
@@ -349,8 +351,10 @@ func _commit_curve_data(curve: Curve3D, start_pos: Vector3, end_pos: Vector3, is
 		_start_snap_target.clear()
 		_end_snap_target.clear()
 		return
-	_absorb_target_waypoints(start_node, start_target, curve, true, half_width)
-	_absorb_target_waypoints(end_node, end_target, curve, false, half_width)
+	_absorb_target_waypoints(start_node, start_target, curve, true, half_width, end_node)
+	_absorb_target_waypoints(end_node, end_target, curve, false, half_width, start_node)
+	_promote_target_waypoint_to_junction(start_node)
+	_promote_target_waypoint_to_junction(end_node)
 	_start_snap_target.clear()
 	_end_snap_target.clear()
 
@@ -648,7 +652,7 @@ func _cleanup_node(node: RoadNode) -> bool:
 
 func _resolve_end(raw: Vector3, origin: Vector3, origin_t_seg: Variant, origin_guide: Variant = null, adopt_snap_elevation: bool = false) -> Dictionary:
 	var ray := _get_mouse_ray()
-	var pos_r: Dictionary = SnapResolver.resolve_position(raw, ray["origin"], ray["dir"], settings, road_type)
+	var pos_r: Dictionary = SnapResolver.resolve_position(raw, ray["origin"], ray["dir"], settings, road_type, origin)
 	var kind: String = str(pos_r["kind"])
 	var pos: Vector3 = pos_r["point"]
 	var t_seg: Variant = pos_r.get("t_segment")
@@ -719,12 +723,12 @@ func _materialize_endpoint(pos: Vector3, target: Dictionary) -> RoadNode:
 			# original endpoint nodes; never fall back to an arbitrary nearby road.
 			target_segment = _find_split_replacement_segment(target, pos)
 		if is_instance_valid(target_segment):
-			var segment_after_absorb: Variant = _absorb_chain(target_segment, pos)
-			if segment_after_absorb != null:
-				target_segment = segment_after_absorb
-				var split_node: RoadNode = _split_existing_segment(target_segment, pos)
-				if split_node != null:
-					return split_node
+			# Split the exact selected segment first. Waypoint removal is deferred
+			# until the new junction boundary is calculated and exceeds that
+			# approach's 40% extension limit; do not absorb merely by proximity.
+			var split_node: RoadNode = _split_existing_segment(target_segment, pos)
+			if split_node != null:
+				return split_node
 			# Only reuse an endpoint that belongs to the explicitly selected
 			# segment. Do not attach to an unrelated nearby node.
 			if target_segment.start_node != null and target_segment.get_endpoint_position(true).distance_to(pos) <= 0.25:
@@ -804,50 +808,49 @@ func _curve_matches_original_at_target(candidate: Curve3D, original: Curve3D, ta
 
 func _absorb_target_waypoints(
 		junction_node: RoadNode, target: Dictionary, incoming_curve: Curve3D,
-		incoming_is_start: bool, incoming_half_width: float) -> void:
+		incoming_is_start: bool, incoming_half_width: float,
+		protected_node: RoadNode = null) -> void:
 	var kind: String = str(target.get("kind", "free"))
-	if not (kind in ["node", "junction"]):
+	if not (kind in ["node", "junction", "segment", "lane"]):
 		return
-	if junction_node == null or junction_node.segment_ends.size() < 2 or junction_node.is_pass_through():
+	if junction_node == null or junction_node.segment_ends.size() < 2 or incoming_curve == null:
 		return
-	_absorb_waypoints_into_junction(junction_node, incoming_curve, incoming_is_start, incoming_half_width)
+	_absorb_waypoints_into_junction(junction_node, incoming_curve, incoming_is_start, incoming_half_width, protected_node)
 
 
 func _absorb_waypoints_into_junction(
-		junction_node: RoadNode, incoming_curve: Curve3D, incoming_is_start: bool, incoming_half_width: float) -> void:
-	if junction_node == null or junction_node.is_pass_through():
-		return
-	var candidates: Array[RoadNode] = RoadOps.get_absorbable_waypoints(
-		junction_node, incoming_curve, incoming_is_start, incoming_half_width)
-	if candidates.is_empty():
+		junction_node: RoadNode, incoming_curve: Curve3D, incoming_is_start: bool,
+		incoming_half_width: float, protected_node: RoadNode = null) -> void:
+	if junction_node == null or junction_node.segment_ends.size() < 2 or incoming_curve == null:
 		return
 
-	var changed: bool = false
-	for waypoint in candidates:
-		# Re-check immediately before mutation because an earlier absorption may
-		# have changed the junction footprint or the candidate's connectivity.
-		if not RoadOps.is_absorbable_waypoint_for_junction(junction_node, waypoint):
-			continue
-		if not RoadOps.waypoint_overlaps_curve_inside_node(
-			junction_node, waypoint, incoming_curve, incoming_is_start, incoming_half_width):
-			continue
-		var ends: Array = waypoint.segment_ends.duplicate()
-		for entry in ends:
-			var segment: RoadSegment = entry["segment"]
-			var is_start: bool = bool(entry["is_start"])
-			if is_start:
-				segment.start_node = junction_node
-			else:
-				segment.end_node = junction_node
-			junction_node.add_segment_end(segment, is_start)
-			segment.rebuild_mesh()
-		waypoint.segment_ends.clear()
-		RoadGraph.nodes.erase(waypoint)
-		changed = true
+	# Re-evaluate after each successful merge. One waypoint can become a new
+	# junction approach to the next waypoint in a generated chain.
+	var safety: int = 0
+	while safety < 8:
+		safety += 1
+		var candidates: Array[RoadNode] = RoadOps.get_absorbable_waypoints(
+			junction_node, incoming_curve, incoming_is_start, road_type, protected_node)
+		if candidates.is_empty():
+			break
+		var absorbed_any: bool = false
+		for waypoint in candidates:
+			if not RoadOps.is_absorbable_waypoint_for_junction(
+					junction_node, waypoint, incoming_curve, road_type, incoming_is_start, protected_node):
+				continue
+			if _absorb_waypoint(waypoint, incoming_curve, junction_node, incoming_is_start, incoming_half_width) != null:
+				absorbed_any = true
+				break
+		if not absorbed_any:
+			break
 
-	if changed:
-		# One rebuild updates lane topology and regenerates the expanded patch.
-		RoadGraph.graph_changed.emit()
+
+func _promote_target_waypoint_to_junction(node: RoadNode) -> void:
+	# A generated waypoint explicitly selected as the endpoint becomes a real
+	# logical junction once the incoming road is attached. This also keeps the
+	# renderer and lane builder from treating it as a mere curve control point.
+	if node != null and node.is_waypoint and not node.forced_junction:
+		node.forced_junction = true
 
 
 func _create_straight_chain_with_ports(start_node: RoadNode, end_node: RoadNode, rt: RoadType, start_port: Vector3, end_port: Vector3) -> void:
@@ -879,57 +882,6 @@ func _two_point_curve(a: Vector3, b: Vector3) -> Curve3D:
 	c.add_point(b)
 	return c
 
-func _absorb_chain(seg: Variant, pos: Vector3) -> Variant:
-	var current: Variant = seg
-	var safety: int = 0
-	while safety < 8:
-		safety += 1
-		var w := _find_absorb_waypoint(current, pos)
-		if w == null: return current
-		var merged: Variant = _absorb_waypoint(w)
-		if merged == null: return null
-		current = merged
-	return current
-
-func _find_absorb_waypoint(seg: Variant, pos: Vector3) -> RoadNode:
-	if seg == null: return null
-	if not (seg is RoadSegment): return null
-	var s: RoadSegment = seg
-	var candidates: Array = []
-	if s.start_node != null and s.start_node.is_pass_through(): candidates.append(s.start_node)
-	if s.end_node != null and s.end_node.is_pass_through(): candidates.append(s.end_node)
-	for w_v in candidates:
-		var w: RoadNode = w_v
-		if not w.is_waypoint or w.forced_junction or w.is_entry or w.is_exit:
-			continue
-		if not w.map_label.is_empty() or not w.demand.is_empty() or is_instance_valid(w.pillar_instance):
-			continue
-		if w.segment_ends.size() != 2:
-			continue
-		var first_segment: RoadSegment = w.segment_ends[0]["segment"]
-		var second_segment: RoadSegment = w.segment_ends[1]["segment"]
-		if not is_instance_valid(first_segment) or not is_instance_valid(second_segment):
-			continue
-		if first_segment.curve == null or second_segment.curve == null:
-			continue
-		if first_segment.curve.point_count != 2 or second_segment.curve.point_count != 2:
-			continue
-		if not _road_profiles_match(first_segment.road_type, second_segment.road_type):
-			continue
-		var all_ports_aligned: bool = true
-		for entry in w.segment_ends:
-			var connected_segment: RoadSegment = entry["segment"]
-			var endpoint: Vector3 = connected_segment.get_endpoint_position(bool(entry["is_start"]))
-			if endpoint.distance_to(w.position) > 0.25:
-				all_ports_aligned = false
-				break
-		if not all_ports_aligned:
-			continue
-		var d: float = w.position.distance_to(pos)
-		if d > 0.5 and d <= WAYPOINT_ABSORB_RADIUS:
-			return w
-	return null
-
 func _road_profiles_match(a: RoadType, b: RoadType) -> bool:
 	if a == null or b == null:
 		return false
@@ -939,61 +891,58 @@ func _road_profiles_match(a: RoadType, b: RoadType) -> bool:
 		and is_equal_approx(a.speed_limit_kmh, b.speed_limit_kmh) \
 		and is_equal_approx(a.slab_thickness, b.slab_thickness)
 
-func _absorb_waypoint(w: RoadNode) -> RoadSegment:
-	if w == null: return null
-	if not w.is_pass_through(): return null
-	if w.segment_ends.size() != 2: return null
+func _absorb_waypoint(
+		w: RoadNode,
+		incoming_curve: Curve3D = null,
+		incoming_node: RoadNode = null,
+		incoming_is_start: bool = false,
+		incoming_half_width: float = 0.0) -> RoadSegment:
+	if w == null or not w.is_waypoint or w.segment_ends.size() != 2:
+		return null
 	var seg_a: RoadSegment = w.segment_ends[0]["segment"]
 	var seg_b: RoadSegment = w.segment_ends[1]["segment"]
-	if seg_a == null or seg_b == null: return null
-	if not is_instance_valid(seg_a) or not is_instance_valid(seg_b): return null
-	
-	var a_is_start: bool = w.segment_ends[0]["is_start"]
+	if not is_instance_valid(seg_a) or not is_instance_valid(seg_b):
+		return null
+	if seg_a.curve == null or seg_b.curve == null or not _road_profiles_match(seg_a.road_type, seg_b.road_type):
+		return null
+
+	var a_is_start: bool = bool(w.segment_ends[0]["is_start"])
 	var other_a: RoadNode = seg_a.end_node if a_is_start else seg_a.start_node
-	var b_is_start: bool = w.segment_ends[1]["is_start"]
+	var b_is_start: bool = bool(w.segment_ends[1]["is_start"])
 	var other_b: RoadNode = seg_b.end_node if b_is_start else seg_b.start_node
-	if other_a == null or other_b == null: return null
-	
-	var rt: RoadType = seg_a.road_type
-	# _find_absorb_waypoint has already verified the two road profiles match.
-	var a_other_is_start: bool = not a_is_start
-	var b_other_is_start: bool = not b_is_start
-	var a_outer_port: Vector3 = seg_a.get_endpoint_position(a_other_is_start)
-	var w_a_port: Vector3 = seg_a.get_endpoint_position(a_is_start)
-	var w_b_port: Vector3 = seg_b.get_endpoint_position(b_is_start)
-	var b_outer_port: Vector3 = seg_b.get_endpoint_position(b_other_is_start)
+	if other_a == null or other_b == null or other_a == other_b:
+		return null
 
-	# Keep any small port displacement already present at the waypoint by using
-	# the midpoint of the two original physical connection positions.
-	var w_pos: Vector3 = (w_a_port + w_b_port) * 0.5
-	var is_curved := _segment_has_curve(seg_a) or _segment_has_curve(seg_b)
-	var a_from_out := Vector3.ZERO
-	var a_to_in := Vector3.ZERO
-	var b_from_out := Vector3.ZERO
-	var b_to_in := Vector3.ZERO
-	if is_curved:
-		var a_info := _get_segment_handles(seg_a, other_a, w)
-		var b_info := _get_segment_handles(seg_b, w, other_b)
-		a_from_out = a_info["from_out"]
-		a_to_in = a_info["to_in"]
-		b_from_out = b_info["from_out"]
-		b_to_in = b_info["to_in"]
+	var a_outer_port: Vector3 = seg_a.get_endpoint_position(not a_is_start)
+	var b_outer_port: Vector3 = seg_b.get_endpoint_position(not b_is_start)
+	# The intermediate waypoint's custom curve shaping and elevation profile are
+	# intentionally discarded. Rebuild a simple candidate between the preserved
+	# outer physical ports, then validate grade and collisions before mutation.
+	var merged_curve: Curve3D = _two_point_curve(a_outer_port, b_outer_port)
+	var road_profile: RoadType = seg_a.road_type
 
+	if not RoadOps.is_absorbed_segment_candidate_valid(
+		other_a, other_b, merged_curve, road_profile, [seg_a, seg_b], incoming_node):
+		return null
+
+	# Clear node-owned support pillars before removing their parent segments.
+	# The merged segment rebuilds endpoint supports from the validated new
+	# geometry; an absorbed intermediate waypoint no longer owns a pillar.
+	RoadSegment.clear_node_pillar(w)
+	RoadSegment.clear_node_pillar(other_a)
+	RoadSegment.clear_node_pillar(other_b)
+
+	# Batch graph mutations so lane/junction systems never rebuild against a
+	# temporarily disconnected topology. All validation has already succeeded.
+	RoadGraph.begin_batch()
 	_detach_and_remove(seg_a)
 	_detach_and_remove(seg_b)
+	w.segment_ends.clear()
 	RoadGraph.nodes.erase(w)
-
-	var merged_curve := Curve3D.new()
-	if is_curved:
-		# Preserve the original endpoint handles while removing only the simple
-		# intermediate waypoint.
-		merged_curve.add_point(a_outer_port, Vector3.ZERO, a_from_out)
-		merged_curve.add_point(w_pos, a_to_in, b_from_out)
-		merged_curve.add_point(b_outer_port, b_to_in, Vector3.ZERO)
-	else:
-		merged_curve.add_point(a_outer_port)
-		merged_curve.add_point(b_outer_port)
-	return _create_segment_with_curve(other_a, other_b, rt, merged_curve)
+	var merged_segment: RoadSegment = _create_segment_with_curve(
+		other_a, other_b, road_profile, merged_curve)
+	RoadGraph.end_batch()
+	return merged_segment
 
 func _segment_has_curve(seg: RoadSegment) -> bool:
 	if seg.curve == null or seg.curve.point_count < 2: return false
@@ -1223,7 +1172,7 @@ func _is_placement_valid(
 
 	var half_width: float = road_type.total_width() * 0.5
 	var valid: bool = RoadOps.is_placement_valid(
-		start, end, curve, half_width, target_segments, connection_targets)
+		start, end, curve, half_width, target_segments, connection_targets, road_type)
 	if valid and curve != null:
 		var min_radius: float = _get_min_radius(curve)
 		var required_radius: float = half_width + (1.5 * road_type.lane_width)

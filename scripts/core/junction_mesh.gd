@@ -91,6 +91,20 @@ static func contains_xz(node: RoadNode, point: Vector2, edge_tolerance: float = 
 			return true
 	return false
 
+
+static func distance_to_footprint_xz(node: RoadNode, point: Vector2) -> float:
+	var polygon: PackedVector2Array = get_footprint_xz(node)
+	if polygon.size() < 3:
+		return INF
+	if Geometry2D.is_point_in_polygon(point, polygon):
+		return 0.0
+	var best_distance: float = INF
+	for i in range(polygon.size()):
+		var closest: Vector2 = Geometry2D.get_closest_point_to_segment(
+			point, polygon[i], polygon[(i + 1) % polygon.size()])
+		best_distance = minf(best_distance, closest.distance_to(point))
+	return best_distance
+
 static func build(node: RoadNode) -> ArrayMesh:
 	var hull: Array[Vector3] = get_footprint(node)
 	if hull.size() < 3:
