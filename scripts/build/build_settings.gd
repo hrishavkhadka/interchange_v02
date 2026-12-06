@@ -4,6 +4,7 @@ extends Resource
 enum RoadShape { STRAIGHT, CURVE, S_CURVE }
 
 @export var snap_node: bool = true
+@export var snap_junction: bool = true
 @export var snap_lane: bool = true
 @export var snap_segment: bool = true
 @export var snap_guide: bool = true

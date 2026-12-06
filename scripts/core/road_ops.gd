@@ -1,6 +1,11 @@
 class_name RoadOps
 extends RefCounted
 
+const MIN_OVERLAP_AREA: float = 0.02
+const GRADE_SEPARATION_CLEARANCE: float = 5.0
+const JUNCTION_OVERLAP_AREA_FACTOR: float = 4.0
+const JUNCTION_OVERLAP_LENGTH_FACTOR: float = 4.0
+
 static func find_crossings(start: Vector3, end: Vector3) -> Array:
 	var result: Array = []
 	var a_start := Vector2(start.x, start.z)
@@ -39,12 +44,10 @@ static func find_segment_under_point(pos: Vector3) -> Variant:
 	var best: Variant = null
 	for seg in RoadGraph.segments:
 		if seg.start_node == null or seg.end_node == null or seg.road_type == null: continue
-		var a := seg.start_node.position
-		var b := seg.end_node.position
-		if absf(a.y - pos.y) > 0.5 or absf(b.y - pos.y) > 0.5: continue
-		
 		var res := _get_closest_point_on_curve(pos, seg.curve, seg.curve.get_baked_length())
 		var flat_dist: float = res["dist"]
+		var closest_point: Vector3 = res["point"]
+		if absf(closest_point.y - pos.y) > 1.5: continue
 		var half_w: float = seg.road_type.total_width() * 0.5
 		
 		if flat_dist <= half_w and flat_dist < best_dist:
@@ -57,12 +60,10 @@ static func find_nearest_segment(pos: Vector3, radius: float) -> Variant:
 	var best_dist := radius
 	for seg in RoadGraph.segments:
 		if seg.start_node == null or seg.end_node == null or seg.road_type == null: continue
-		var a := seg.start_node.position
-		var b := seg.end_node.position
-		if absf(a.y - pos.y) > 0.5 or absf(b.y - pos.y) > 0.5: continue
-		
 		var res := _get_closest_point_on_curve(pos, seg.curve, seg.curve.get_baked_length())
 		var d: float = res["dist"]
+		var closest_point: Vector3 = res["point"]
+		if absf(closest_point.y - pos.y) > 1.5: continue
 		if d < best_dist:
 			best_dist = d
 			best = { "segment": seg, "point": res["point"], "distance": d, "bake_dist": res["bake"] }
@@ -76,6 +77,8 @@ static func find_lane_under_point(pos: Vector3) -> Variant:
 			continue
 		var res := _get_closest_point_on_curve(pos, lane.curve, lane.length)
 		var dist: float = res["dist"]
+		var closest_point: Vector3 = res["point"]
+		if absf(closest_point.y - pos.y) > 1.5: continue
 		var half_w := lane.segment.road_type.lane_width * 0.5
 		if dist <= half_w and dist < best_dist:
 			best_dist = dist
@@ -86,101 +89,469 @@ static func is_placement_valid(
 		start: Vector3, end: Vector3,
 		new_curve: Curve3D,
 		new_half_width: float,
-		t_segments: Array,
-		sharing_nodes: Array) -> bool:
-	if start.distance_to(end) < 0.5:
+		target_segments: Array,
+		connection_targets: Array) -> bool:
+	if start.distance_to(end) < 0.5 or new_curve == null:
 		return false
-		
-	# Check Grade (slope)
+
+	# Preserve the project's existing maximum-grade rule.
 	var dist_xz := Vector2(end.x - start.x, end.z - start.z).length()
 	var dy := absf(end.y - start.y)
-	if dist_xz > 0.1:
-		var grade := dy / dist_xz
-		if grade > 0.25: # Max 25% grade
-			return false
-	
-	var new_length := new_curve.get_baked_length()
-	var new_steps := maxi(2, int(new_length / 5.0))
-	# Only nodes at the actual proposed endpoints define local junction envelopes.
-	# t_segments may reference a long road whose far endpoint is nowhere near the
-	# new connection, so those distant nodes must not create extra exemptions.
-	var local_junction_centers: Array[Vector3] = []
-	for shared_node in sharing_nodes:
-		if shared_node == null:
-			continue
-		if shared_node.position.distance_to(start) <= RoadGraph.SNAP_RADIUS or shared_node.position.distance_to(end) <= RoadGraph.SNAP_RADIUS:
-			local_junction_centers.append(shared_node.position)
-	
-	for seg in RoadGraph.segments:
-		if seg == null or seg.start_node == null or seg.end_node == null or seg.curve == null or seg.road_type == null:
-			continue
-		if seg in t_segments: continue
-		# Keep connected roads in the collision pass. Their overlap at the node
-		# is handled by the small local-junction exemption below; skipping the
-		# entire segment here would also hide unrelated crossings farther away.
-		
-		var b_hw: float = seg.road_type.total_width() * 0.5
-		var length := seg.curve.get_baked_length()
-		var steps := maxi(2, int(length / 5.0))
-		var combined_half_width: float = new_half_width + b_hw - 0.01
-		
-		for i in range(new_steps):
-			var a0 := new_curve.sample_baked((float(i)/new_steps) * new_length)
-			var a1 := new_curve.sample_baked((float(i+1)/new_steps) * new_length)
-			
-			for j in range(steps):
-				var b0 := seg.curve.sample_baked((float(j)/steps) * length)
-				var b1 := seg.curve.sample_baked((float(j+1)/steps) * length)
-				var closest: Dictionary = _seg_seg_closest_points_2d(a0, a1, b0, b1)
-				if float(closest["distance"]) >= combined_half_width:
-					continue
-				
-				var height_a: float = lerpf(a0.y, a1.y, float(closest["t_a"]))
-				var height_b: float = lerpf(b0.y, b1.y, float(closest["t_b"]))
-				if absf(height_a - height_b) >= 5.0:
-					continue
+	if dist_xz > 0.1 and dy / dist_xz > 0.25:
+		return false
 
-				# A nearby waypoint can put the end of another approach inside the
-				# footprint of this junction. Treat only the local overlap as part of
-				# the same junction region; collisions farther along either road still
-				# invalidate placement.
-				if _overlap_inside_local_junction(seg, closest, local_junction_centers, new_half_width, b_hw, height_a, height_b):
-					continue
-				return false
+	var new_footprint: PackedVector2Array = _curve_footprint(new_curve, new_half_width)
+	if new_footprint.size() < 4:
+		return false
+
+	for seg in RoadGraph.segments:
+		if seg == null or seg.curve == null or seg.road_type == null:
+			continue
+		var existing_half_width: float = seg.road_type.total_width() * 0.5
+		var existing_footprint: PackedVector2Array = _curve_footprint(seg.curve, existing_half_width)
+		if existing_footprint.size() < 4 or not _footprints_bounds_overlap(new_footprint, existing_footprint):
+			continue
+
+		var overlap_polygons: Array[PackedVector2Array] = Geometry2D.intersect_polygons(new_footprint, existing_footprint)
+		if overlap_polygons.is_empty():
+			continue
+
+		var same_level_overlaps: Array[PackedVector2Array] = []
+		var total_overlap_area: float = 0.0
+		for overlap in overlap_polygons:
+			var overlap_area: float = _polygon_area(overlap)
+			# Ignore numerical slivers caused by two boundaries merely touching.
+			if overlap_area <= MIN_OVERLAP_AREA:
+				continue
+			if _overlap_is_grade_separated(overlap, new_curve, seg.curve):
+				continue
+			same_level_overlaps.append(overlap)
+			total_overlap_area += overlap_area
+		if same_level_overlaps.is_empty():
+			continue
+
+		var target_allows_overlap: bool = true
+		for overlap in same_level_overlaps:
+			if not _overlap_allowed_by_explicit_target(
+				overlap, seg, new_curve, new_half_width, existing_half_width,
+				target_segments, connection_targets, total_overlap_area):
+				target_allows_overlap = false
+				break
+		if not target_allows_overlap:
+			return false
 	return true
 
 
-static func _overlap_inside_local_junction(
-		seg: RoadSegment,
-		closest: Dictionary,
-		junction_centers: Array[Vector3],
-		new_half_width: float,
-		existing_half_width: float,
-		height_a: float,
-		height_b: float) -> bool:
-	if junction_centers.is_empty():
+# A moved segment may overlap another segment only near an actual shared
+# logical node, within a width-scaled budget measured from both physical ports.
+static func segments_overlap_forbidden(seg_a: RoadSegment, seg_b: RoadSegment) -> bool:
+	if seg_a == null or seg_b == null or seg_a.curve == null or seg_b.curve == null:
 		return false
-	# Both road half-widths contribute to the shared junction footprint.
-	var radius: float = new_half_width + existing_half_width + 1.0
-	var endpoint_near_center: bool = false
-	for center in junction_centers:
-		# Only merge geometry belonging to the same elevation layer. A nearby
-		# overpass must still respect the normal vertical-clearance rule.
-		if absf(height_a - center.y) > 1.5 or absf(height_b - center.y) > 1.5:
+	if seg_a.road_type == null or seg_b.road_type == null:
+		return false
+
+	var half_a: float = seg_a.road_type.total_width() * 0.5
+	var half_b: float = seg_b.road_type.total_width() * 0.5
+	var poly_a: PackedVector2Array = _curve_footprint(seg_a.curve, half_a)
+	var poly_b: PackedVector2Array = _curve_footprint(seg_b.curve, half_b)
+	if poly_a.size() < 4 or poly_b.size() < 4:
+		return false
+	if not _footprints_bounds_overlap(poly_a, poly_b):
+		return false
+
+	var overlaps: Array[PackedVector2Array] = Geometry2D.intersect_polygons(poly_a, poly_b)
+	if overlaps.is_empty():
+		return false
+
+	var common_nodes: Array[RoadNode] = []
+	for node in [seg_a.start_node, seg_a.end_node]:
+		if node != null and (node == seg_b.start_node or node == seg_b.end_node):
+			common_nodes.append(node)
+
+	var same_level_overlaps: Array[PackedVector2Array] = []
+	var total_overlap_area: float = 0.0
+	for overlap in overlaps:
+		var overlap_area: float = _polygon_area(overlap)
+		if overlap_area <= MIN_OVERLAP_AREA:
 			continue
-		var center_xz := Vector2(center.x, center.z)
-		endpoint_near_center = false
-		if seg.start_node != null and seg.start_node.position.distance_to(center) <= radius:
-			endpoint_near_center = true
-		if seg.end_node != null and seg.end_node.position.distance_to(center) <= radius:
-			endpoint_near_center = true
-		if not endpoint_near_center:
+		if _overlap_is_grade_separated(overlap, seg_a.curve, seg_b.curve):
 			continue
-		var point_a: Vector2 = closest["point_a"]
-		var point_b: Vector2 = closest["point_b"]
-		if point_a.distance_to(center_xz) <= radius and point_b.distance_to(center_xz) <= radius:
+		same_level_overlaps.append(overlap)
+		total_overlap_area += overlap_area
+	for overlap in same_level_overlaps:
+		var allowed: bool = false
+		for node in common_nodes:
+			var a_is_start: bool = seg_a.start_node == node
+			var b_is_start: bool = seg_b.start_node == node
+			if _overlap_within_endpoint_budget(
+				overlap, seg_a.curve, seg_b.curve, a_is_start, b_is_start,
+				half_a, half_b, total_overlap_area):
+				allowed = true
+				break
+		if not allowed:
 			return true
 	return false
+
+
+static func _curve_footprint(curve: Curve3D, half_width: float, sample_step: float = 2.0) -> PackedVector2Array:
+	var polygon := PackedVector2Array()
+	if curve == null or curve.point_count < 2 or half_width <= 0.0:
+		return polygon
+	var length: float = curve.get_baked_length()
+	if length < 0.1:
+		return polygon
+
+	var steps: int = maxi(2, int(ceil(length / maxf(0.5, sample_step))))
+	var left: Array[Vector2] = []
+	var right: Array[Vector2] = []
+	for i in range(steps + 1):
+		var distance: float = length * float(i) / float(steps)
+		var before: Vector3 = curve.sample_baked(maxf(0.0, distance - 0.25))
+		var after: Vector3 = curve.sample_baked(minf(length, distance + 0.25))
+		var tangent := Vector2(after.x - before.x, after.z - before.z)
+		if tangent.length_squared() < 0.000001:
+			continue
+		tangent = tangent.normalized()
+		var normal := Vector2(-tangent.y, tangent.x)
+		var center := Vector2(curve.sample_baked(distance).x, curve.sample_baked(distance).z)
+		left.append(center + normal * half_width)
+		right.append(center - normal * half_width)
+
+	if left.size() < 2 or right.size() < 2:
+		return polygon
+	for point in left:
+		polygon.append(point)
+	for i in range(right.size() - 1, -1, -1):
+		polygon.append(right[i])
+	return polygon
+
+
+static func _footprints_bounds_overlap(a: PackedVector2Array, b: PackedVector2Array) -> bool:
+	if a.is_empty() or b.is_empty():
+		return false
+	var min_a := a[0]
+	var max_a := a[0]
+	for point in a:
+		min_a.x = minf(min_a.x, point.x)
+		min_a.y = minf(min_a.y, point.y)
+		max_a.x = maxf(max_a.x, point.x)
+		max_a.y = maxf(max_a.y, point.y)
+	var min_b := b[0]
+	var max_b := b[0]
+	for point in b:
+		min_b.x = minf(min_b.x, point.x)
+		min_b.y = minf(min_b.y, point.y)
+		max_b.x = maxf(max_b.x, point.x)
+		max_b.y = maxf(max_b.y, point.y)
+	return not (max_a.x < min_b.x or max_b.x < min_a.x or max_a.y < min_b.y or max_b.y < min_a.y)
+
+
+static func _polygon_area(polygon: PackedVector2Array) -> float:
+	if polygon.size() < 3:
+		return 0.0
+	var twice_area: float = 0.0
+	for i in range(polygon.size()):
+		var a: Vector2 = polygon[i]
+		var b: Vector2 = polygon[(i + 1) % polygon.size()]
+		twice_area += a.x * b.y - b.x * a.y
+	return absf(twice_area) * 0.5
+
+
+static func _overlap_is_grade_separated(overlap: PackedVector2Array, curve_a: Curve3D, curve_b: Curve3D) -> bool:
+	var length_a: float = curve_a.get_baked_length()
+	var length_b: float = curve_b.get_baked_length()
+	if length_a < 0.1 or length_b < 0.1:
+		return false
+
+	# Test every overlap vertex plus the polygon centroid. If any part of the
+	# overlapping footprint comes within the 5 m clearance envelope, it is not
+	# considered grade-separated.
+	var samples: Array[Vector2] = []
+	for p in overlap:
+		samples.append(p)
+	var centroid := Vector2.ZERO
+	for p in overlap:
+		centroid += p
+	centroid /= float(overlap.size())
+	samples.append(centroid)
+
+	for p in samples:
+		var world_point := Vector3(p.x, 0.0, p.y)
+		var on_a: Dictionary = _get_closest_point_on_curve(world_point, curve_a, length_a)
+		var on_b: Dictionary = _get_closest_point_on_curve(world_point, curve_b, length_b)
+		var point_a: Vector3 = on_a["point"]
+		var point_b: Vector3 = on_b["point"]
+		if absf(point_a.y - point_b.y) < GRADE_SEPARATION_CLEARANCE:
+			return false
+	return true
+
+
+static func _overlap_allowed_by_explicit_target(
+		overlap: PackedVector2Array,
+		existing_segment: RoadSegment,
+		new_curve: Curve3D,
+		new_half_width: float,
+		existing_half_width: float,
+		target_segments: Array,
+		connection_targets: Array,
+		overlap_area: float) -> bool:
+	for target_value in connection_targets:
+		if not (target_value is Dictionary):
+			continue
+		var target: Dictionary = target_value
+		var kind: String = str(target.get("kind", "free"))
+		var point: Vector3 = target.get("point", Vector3.ZERO)
+
+		if kind in ["node", "junction"]:
+			var node_value: Variant = target.get("node")
+			if node_value is RoadNode:
+				var node: RoadNode = node_value
+				var new_is_start: bool = bool(target.get("is_start", false))
+				if _node_has_segment(node, existing_segment):
+					var existing_is_start: bool = existing_segment.start_node == node
+					if _overlap_within_endpoint_budget(
+						overlap, new_curve, existing_segment.curve, new_is_start, existing_is_start,
+						new_half_width, existing_half_width, overlap_area):
+						return true
+				var waypoint: RoadNode = _find_absorbable_waypoint_for_segment(node, existing_segment)
+				if waypoint != null:
+					var existing_is_start: bool = existing_segment.start_node == waypoint
+					if _overlap_within_endpoint_budget(
+						overlap, new_curve, existing_segment.curve, new_is_start, existing_is_start,
+						new_half_width, existing_half_width, overlap_area):
+						return true
+
+		elif kind in ["segment", "lane"]:
+			var target_segment: Variant = target.get("segment")
+			if target_segment != existing_segment or not target_segments.has(existing_segment):
+				continue
+			if _overlap_inside_segment_split_zone(
+				overlap, new_curve, existing_segment.curve, point,
+				float(target.get("bake_dist", -1.0)), bool(target.get("is_start", false)),
+				new_half_width, existing_half_width, overlap_area):
+				return true
+	return false
+
+
+static func get_absorbable_waypoints(
+		junction_node: RoadNode, incoming_curve: Curve3D, incoming_is_start: bool, incoming_half_width: float) -> Array[RoadNode]:
+	var result: Array[RoadNode] = []
+	if junction_node == null or junction_node.is_pass_through() or incoming_curve == null:
+		return result
+	for waypoint in RoadGraph.nodes:
+		if is_absorbable_waypoint_for_junction(junction_node, waypoint) \
+			and waypoint_overlaps_curve_inside_node(junction_node, waypoint, incoming_curve, incoming_is_start, incoming_half_width):
+			result.append(waypoint)
+	return result
+
+
+static func is_absorbable_waypoint_for_junction(junction_node: RoadNode, waypoint: RoadNode) -> bool:
+	if junction_node == null or waypoint == null or waypoint == junction_node:
+		return false
+	if junction_node.segment_ends.size() < 2 or junction_node.is_pass_through():
+		return false
+	# Only generated degree-two pass-through waypoints are eligible. Real nodes,
+	# marked nodes, forced junctions and custom/pillar nodes keep their identity.
+	if not waypoint.is_waypoint or not waypoint.is_pass_through():
+		return false
+	if waypoint.is_entry or waypoint.is_exit or waypoint.forced_junction:
+		return false
+	if not waypoint.map_label.is_empty() or not waypoint.demand.is_empty():
+		return false
+	if is_instance_valid(waypoint.pillar_instance) or waypoint.segment_ends.size() != 2:
+		return false
+	if absf(waypoint.position.y - junction_node.position.y) > 1.5:
+		return false
+
+	var junction_footprint: PackedVector2Array = JunctionMesh.get_footprint_xz(junction_node)
+	if junction_footprint.size() < 3:
+		return false
+	var waypoint_xz := Vector2(waypoint.position.x, waypoint.position.z)
+	if not _point_inside_or_near(waypoint_xz, junction_footprint, 0.25):
+		return false
+	# If two separate junction regions both contain this waypoint, preserve it
+	# rather than arbitrarily choosing one logical node to absorb it into.
+	for other_node in RoadGraph.nodes:
+		if other_node == junction_node or other_node == waypoint:
+			continue
+		if other_node.segment_ends.size() < 2 or other_node.is_pass_through():
+			continue
+		if absf(other_node.position.y - waypoint.position.y) > 1.5:
+			continue
+		var other_footprint: PackedVector2Array = JunctionMesh.get_footprint_xz(other_node)
+		if other_footprint.size() >= 3 and _point_inside_or_near(waypoint_xz, other_footprint, 0.25):
+			return false
+
+	for entry in waypoint.segment_ends:
+		var segment: RoadSegment = entry.get("segment")
+		if not is_instance_valid(segment) or segment.curve == null:
+			return false
+		if segment.start_node == junction_node or segment.end_node == junction_node:
+			# Reassigning this endpoint would create a self-loop.
+			return false
+		var is_start: bool = bool(entry.get("is_start", false))
+		var port: Vector3 = segment.get_endpoint_position(is_start)
+		if absf(port.y - junction_node.position.y) > 1.5:
+			return false
+		if not _point_inside_or_near(Vector2(port.x, port.z), junction_footprint, 0.35):
+			return false
+	return true
+
+
+static func waypoint_overlaps_curve_inside_node(
+		junction_node: RoadNode, waypoint: RoadNode, incoming_curve: Curve3D,
+		incoming_is_start: bool, incoming_half_width: float) -> bool:
+	if not is_absorbable_waypoint_for_junction(junction_node, waypoint):
+		return false
+	var junction_footprint: PackedVector2Array = JunctionMesh.get_footprint_xz(junction_node)
+	var incoming_footprint: PackedVector2Array = _curve_footprint(incoming_curve, incoming_half_width)
+	if junction_footprint.size() < 3 or incoming_footprint.size() < 4:
+		return false
+	for entry in waypoint.segment_ends:
+		var segment: RoadSegment = entry.get("segment")
+		if not is_instance_valid(segment) or segment.curve == null or segment.road_type == null:
+			return false
+		var existing_half_width: float = segment.road_type.total_width() * 0.5
+		var existing_footprint: PackedVector2Array = _curve_footprint(segment.curve, existing_half_width)
+		if existing_footprint.size() < 4 or not _footprints_bounds_overlap(incoming_footprint, existing_footprint):
+			continue
+		var overlaps: Array[PackedVector2Array] = Geometry2D.intersect_polygons(incoming_footprint, existing_footprint)
+		for overlap in overlaps:
+			var overlap_area: float = _polygon_area(overlap)
+			if overlap_area <= MIN_OVERLAP_AREA:
+				continue
+			if _overlap_is_grade_separated(overlap, incoming_curve, segment.curve):
+				continue
+			var existing_is_start: bool = segment.start_node == waypoint
+			if _overlap_within_endpoint_budget(
+				overlap, incoming_curve, segment.curve, incoming_is_start, existing_is_start,
+				incoming_half_width, existing_half_width, overlap_area):
+				return true
+	return false
+
+
+static func _find_absorbable_waypoint_for_segment(junction_node: RoadNode, segment: RoadSegment) -> RoadNode:
+	for waypoint in RoadGraph.nodes:
+		if not is_absorbable_waypoint_for_junction(junction_node, waypoint):
+			continue
+		for entry in waypoint.segment_ends:
+			if entry.get("segment") == segment:
+				return waypoint
+	return null
+
+
+static func _point_inside_or_near(point: Vector2, polygon: PackedVector2Array, tolerance: float) -> bool:
+	if Geometry2D.is_point_in_polygon(point, polygon):
+		return true
+	for i in range(polygon.size()):
+		var closest: Vector2 = Geometry2D.get_closest_point_to_segment(
+			point, polygon[i], polygon[(i + 1) % polygon.size()])
+		if closest.distance_to(point) <= tolerance:
+			return true
+	return false
+
+
+static func _node_has_segment(node: RoadNode, segment: RoadSegment) -> bool:
+	if node == null or segment == null:
+		return false
+	for entry in node.segment_ends:
+		if entry.get("segment") == segment:
+			return true
+	return false
+
+
+static func _polygon_inside_or_near(inner: PackedVector2Array, outer: PackedVector2Array, tolerance: float) -> bool:
+	if inner.size() < 3 or outer.size() < 3:
+		return false
+	for point in inner:
+		if Geometry2D.is_point_in_polygon(point, outer):
+			continue
+		var near_edge: bool = false
+		for i in range(outer.size()):
+			var closest: Vector2 = Geometry2D.get_closest_point_to_segment(
+				point, outer[i], outer[(i + 1) % outer.size()])
+			if closest.distance_to(point) <= tolerance:
+				near_edge = true
+				break
+		if not near_edge:
+			return false
+	return true
+
+
+# Allows the physical road footprints to overlap near a genuine shared port.
+# The budget depends on road widths and the actual endpoint positions, not on
+# segment lengths or the old junction hull. This is important for wide roads
+# and offset ports whose overlap can extend beyond the current patch outline.
+static func _overlap_within_endpoint_budget(
+		overlap: PackedVector2Array,
+		curve_a: Curve3D,
+		curve_b: Curve3D,
+		a_is_start: bool,
+		b_is_start: bool,
+		half_a: float,
+		half_b: float,
+		overlap_area: float) -> bool:
+	var length_a: float = curve_a.get_baked_length()
+	var length_b: float = curve_b.get_baked_length()
+	if length_a < 0.1 or length_b < 0.1:
+		return false
+	var width_a: float = half_a * 2.0
+	var width_b: float = half_b * 2.0
+	var max_area: float = JUNCTION_OVERLAP_AREA_FACTOR * width_a * width_b
+	var max_longitudinal: float = JUNCTION_OVERLAP_LENGTH_FACTOR * maxf(width_a, width_b)
+	if overlap_area > max_area:
+		return false
+	var endpoint_a: float = 0.0 if a_is_start else length_a
+	var endpoint_b: float = 0.0 if b_is_start else length_b
+	for point in overlap:
+		var world_point := Vector3(point.x, 0.0, point.y)
+		var on_a: Dictionary = _get_closest_point_on_curve(world_point, curve_a, length_a)
+		var on_b: Dictionary = _get_closest_point_on_curve(world_point, curve_b, length_b)
+		if absf(float(on_a["bake"]) - endpoint_a) > max_longitudinal:
+			return false
+		if absf(float(on_b["bake"]) - endpoint_b) > max_longitudinal:
+			return false
+	return true
+
+
+static func _overlap_inside_segment_split_zone(
+		overlap: PackedVector2Array,
+		new_curve: Curve3D,
+		existing_curve: Curve3D,
+		port_position: Vector3,
+		target_bake_distance: float,
+		is_start: bool,
+		new_half_width: float,
+		existing_half_width: float,
+		overlap_area: float) -> bool:
+	var new_length: float = new_curve.get_baked_length()
+	var existing_length: float = existing_curve.get_baked_length()
+	if new_length < 0.1 or existing_length < 0.1:
+		return false
+	var new_width: float = new_half_width * 2.0
+	var existing_width: float = existing_half_width * 2.0
+	# Both budgets scale with road widths, never with segment length. The area
+	# budget permits a shallow (~15 degree) merge but rejects long parallel
+	# overlaps; the side-length cap prevents an elongated junction region.
+	var max_area: float = JUNCTION_OVERLAP_AREA_FACTOR * new_width * existing_width
+	var max_longitudinal: float = JUNCTION_OVERLAP_LENGTH_FACTOR * maxf(new_width, existing_width)
+	if overlap_area > max_area:
+		return false
+
+	var target_bake: float = target_bake_distance
+	if target_bake < 0.0:
+		target_bake = float(_get_closest_point_on_curve(port_position, existing_curve, existing_length)["bake"])
+	var endpoint_bake: float = 0.0 if is_start else new_length
+
+	for p in overlap:
+		var world_point := Vector3(p.x, 0.0, p.y)
+		var on_new: Dictionary = _get_closest_point_on_curve(world_point, new_curve, new_length)
+		var on_existing: Dictionary = _get_closest_point_on_curve(world_point, existing_curve, existing_length)
+		if absf(float(on_existing["bake"]) - target_bake) > max_longitudinal:
+			return false
+		if absf(float(on_new["bake"]) - endpoint_bake) > max_longitudinal:
+			return false
+	return true
 
 
 static func _seg_seg_closest_points_2d(a0: Vector3, a1: Vector3, b0: Vector3, b1: Vector3) -> Dictionary:

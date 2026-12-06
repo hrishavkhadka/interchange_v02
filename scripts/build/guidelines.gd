@@ -41,28 +41,21 @@ func update(cursor: Vector3, road_type: RoadType) -> void:
 			var seg: RoadSegment = seg_v
 			if seg.road_type == null:
 				continue
-			var is_start: bool = e["is_start"]
-			var other: Vector3
-			if is_start:
-				if seg.end_node == null:
-					continue
-				other = seg.end_node.position
-			else:
-				if seg.start_node == null:
-					continue
-				other = seg.start_node.position
-
-			var dir: Vector3 = other - node.position
-			dir.y = 0.0
-			if dir.length_squared() < 0.0001:
+			var is_start: bool = bool(e["is_start"])
+			var port: Vector3 = seg.get_endpoint_position(is_start)
+			var into_segment: Vector3 = node.get_connection_outward_tangent(seg, is_start)
+			into_segment.y = 0.0
+			if into_segment.length_squared() < 0.0001:
 				continue
-			dir = dir.normalized()
-			var perp := Vector3(-dir.z, 0.0, dir.x)
+			into_segment = into_segment.normalized()
+			var away_from_segment: Vector3 = -into_segment
+			var perp := Vector3(-away_from_segment.z, 0.0, away_from_segment.x)
 
-			# Straight guideline points OUTWARD (away from the segment body).
-			_add_ray(st, node.position, -dir, lane_w, cursor)
-			_add_ray(st, node.position, perp, lane_w, cursor)
-			_add_ray(st, node.position, -perp, lane_w, cursor)
+			# Guide rays originate at the physical port, not the logical node
+			# center. This keeps placement hints aligned with offset connections.
+			_add_ray(st, port, away_from_segment, lane_w, cursor)
+			_add_ray(st, port, perp, lane_w, cursor)
+			_add_ray(st, port, -perp, lane_w, cursor)
 
 	_mesh.mesh = st.commit()
 

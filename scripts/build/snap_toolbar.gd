@@ -6,7 +6,7 @@ signal settings_changed
 var _settings: BuildSettings
 var _all_button: CheckButton
 var _snap_buttons: Array[CheckButton] = []
-var _snap_props: Array[String] = ["snap_node", "snap_lane", "snap_segment", "snap_guide", "snap_length", "snap_angle"]
+var _snap_props: Array[String] = ["snap_node", "snap_junction", "snap_lane", "snap_segment", "snap_guide", "snap_length", "snap_angle"]
 
 func setup(s: BuildSettings) -> void:
 	_settings = s
@@ -22,7 +22,7 @@ func _ready() -> void:
 	panel.anchor_bottom = 1.0
 	panel.offset_left = 16
 	panel.offset_right = 176
-	panel.offset_top = -360
+	panel.offset_top = -392
 	panel.offset_bottom = -76
 	add_child(panel)
 
@@ -53,6 +53,7 @@ func set_expanded(on: bool) -> void:
 func _add_toggle(parent: Control, prop: String) -> void:
 	var labels := {
 		"snap_node": "Node",
+		"snap_junction": "Junction area",
 		"snap_lane": "Lane",
 		"snap_segment": "Segment",
 		"snap_guide": "Guideline",
@@ -61,6 +62,8 @@ func _add_toggle(parent: Control, prop: String) -> void:
 	}
 	var b := CheckButton.new()
 	b.text = labels.get(prop, prop)
+	if prop == "snap_junction":
+		b.tooltip_text = "Attach a road endpoint to an existing junction patch at the cursor position, preserving that position as an offset port"
 	b.button_pressed = _settings.get(prop)
 	b.toggled.connect(func(on: bool) -> void:
 		_settings.set(prop, on)

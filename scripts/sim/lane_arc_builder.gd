@@ -108,8 +108,22 @@ static func extract(node: RoadNode, all_lanes: Array) -> Dictionary:
 		f_lanes.sort_custom(func(a, b): return a.lane_index < b.lane_index)
 		b_lanes.sort_custom(func(a, b): return a.lane_index < b.lane_index)
 
-		var dir_to_node: Vector3 = (node.position - other.position).normalized()
-		var dir_from_node: Vector3 = -dir_to_node
+		# Entry/exit headings are measured at the actual physical port, not
+		# between logical node centers. This matters when a road joins a junction
+		# through an offset port.
+		var dir_from_node: Vector3 = node.get_connection_outward_tangent(seg, is_start)
+		dir_from_node.y = 0.0
+		if dir_from_node.length_squared() < 0.0001:
+			var port: Vector3 = seg.get_endpoint_position(is_start)
+			var length: float = seg.curve.get_baked_length()
+			var sample_distance: float = minf(0.25, length)
+			var sample: Vector3 = seg.curve.sample_baked(sample_distance if is_start else maxf(0.0, length - sample_distance))
+			dir_from_node = sample - port
+			dir_from_node.y = 0.0
+		if dir_from_node.length_squared() < 0.0001:
+			continue
+		dir_from_node = dir_from_node.normalized()
+		var dir_to_node: Vector3 = -dir_from_node
 
 		var f_is_entry: bool = not is_start
 		var b_is_entry: bool = is_start

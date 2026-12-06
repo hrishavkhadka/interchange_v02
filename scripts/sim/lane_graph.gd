@@ -81,27 +81,24 @@ func _compute_node_trims() -> Dictionary:
 	return trims
 
 static func _outward_dir(seg: RoadSegment, is_start: bool, node: RoadNode) -> Vector3:
-	if seg.curve == null: return Vector3.ZERO
-	var L := seg.curve.get_baked_length()
-	if L < 0.1: return Vector3.ZERO
-	var eps := 0.1
-	var d: Vector3
-	
-	# Use the actual curve tangent instead of the straight chord
-	if is_start:
-		d = seg.curve.sample_baked(minf(eps, L)) - node.position
-	else:
-		d = seg.curve.sample_baked(maxf(0.0, L - eps)) - node.position
-		
-	d.y = 0.0
-	if d.length_squared() < 0.01:
-		# Fallback to chord if curve tangent fails
-		var other = seg.end_node if is_start else seg.start_node
-		if other == null: return Vector3.ZERO
-		d = other.position - node.position
-		d.y = 0.0
-		
-	return d.normalized()
+	if seg == null or seg.curve == null:
+		return Vector3.ZERO
+	# Lane trimming must use the physical port tangent. The logical node center
+	# can differ from the Curve3D endpoint for offset junction connections.
+	var direction: Vector3 = node.get_connection_outward_tangent(seg, is_start) if node != null else seg.get_endpoint_outward_tangent(is_start)
+	direction.y = 0.0
+	if direction.length_squared() < 0.0001:
+		var length: float = seg.curve.get_baked_length()
+		if length < 0.1:
+			return Vector3.ZERO
+		var endpoint: Vector3 = seg.get_endpoint_position(is_start)
+		var sample_distance: float = minf(0.25, length)
+		var sample: Vector3 = seg.curve.sample_baked(sample_distance if is_start else maxf(0.0, length - sample_distance))
+		direction = sample - endpoint
+		direction.y = 0.0
+	if direction.length_squared() < 0.0001:
+		return Vector3.ZERO
+	return direction.normalized()
 
 func _make_lane(seg: RoadSegment, lane_index: int, direction: String, start_trim: float, end_trim: float) -> Lane:
 	var curve := LaneBuilder.build_lane_curve(seg.curve, seg.road_type, lane_index, direction, start_trim, end_trim)
