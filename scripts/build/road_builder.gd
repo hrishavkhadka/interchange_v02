@@ -71,6 +71,8 @@ var _move_drag_start_node_pos: Vector3 = Vector3.ZERO
 var _move_drag_start_endpoint_pos: Vector3 = Vector3.ZERO
 var _move_drag_start_handles: Dictionary = {}
 var _move_drag_start_segment_offset: float = 0.0
+var _move_drag_handle_cursor_offset: Vector3 = Vector3.ZERO
+var _move_drag_handle_start_vector: Vector3 = Vector3.ZERO
 var _move_alt_enabled: bool = false
 var _move_alt_node: RoadNode = null
 var _move_alt_start_handles: Array[Dictionary] = []
@@ -673,7 +675,7 @@ func _endpoint_blocked(pos: Vector3, out_dir: Vector3, t_segment: Variant) -> bo
 			if d2_v.length_squared() > 0.01:
 				var d2: Vector3 = d2_v.normalized()
 				if out_dir.dot(d2) > MIN_BEND_DOT: return true
-	var node := RoadGraph.find_nearest(pos, 1.0)
+	var node := RoadGraph.find_nearest(pos, RoadGraph.SNAP_RADIUS)
 	if node == null: return false
 	for entry in node.segment_ends:
 		var e: Dictionary = entry
@@ -681,31 +683,35 @@ func _endpoint_blocked(pos: Vector3, out_dir: Vector3, t_segment: Variant) -> bo
 		if seg_v == null: continue
 		var seg: RoadSegment = seg_v
 		if seg == t_segment: continue
-		var other: Vector3
-		if e["is_start"]:
-			if seg.end_node == null: continue
-			other = seg.end_node.position
-		else:
-			if seg.start_node == null: continue
-			other = seg.start_node.position
-		var outward_v: Vector3 = other - node.position
+		var is_start: bool = bool(e["is_start"])
+		var outward_v: Vector3 = seg.get_endpoint_outward_tangent(is_start)
 		outward_v.y = 0.0
 		if outward_v.length_squared() < 0.01: continue
+		# A very short connection to a nearby waypoint lies almost entirely
+		# inside the junction footprint. It should not reserve a full 30-degree
+		# approach sector or prevent another arm from entering the same local
+		# junction area.
+		var candidate_half_width: float = road_type.total_width() * 0.5 if road_type != null else 0.0
+		var existing_half_width: float = seg.road_type.total_width() * 0.5 if seg.road_type != null else 0.0
+		# The overlap zone is based on the sum of both road half-widths, not
+		# merely the wider road. This accounts for the full shared footprint of
+		# two wide approaches that terminate at nearby junctions/waypoints.
+		var local_junction_span: float = candidate_half_width + existing_half_width + 1.0
+		if seg.curve != null and seg.curve.get_baked_length() <= local_junction_span:
+			continue
 		var outward: Vector3 = outward_v.normalized()
 		if out_dir.dot(outward) > MIN_BEND_DOT: return true
 	return false
 
-func _sharing_nodes(start: Vector3, end: Vector3, t_targets: Array = []) -> Array:
+func _sharing_nodes(start: Vector3, end: Vector3, _t_targets: Array = []) -> Array:
 	var result: Array = []
-	var ns := RoadGraph.find_nearest(start, 1.0)
+	var ns := RoadGraph.find_nearest(start, RoadGraph.SNAP_RADIUS)
 	if ns != null: result.append(ns)
-	var ne := RoadGraph.find_nearest(end, 1.0)
-	if ne != null: result.append(ne)
-	for t in t_targets:
-		var ts: RoadSegment = t
-		if ts == null: continue
-		if ts.start_node != null and not (ts.start_node in result): result.append(ts.start_node)
-		if ts.end_node != null and not (ts.end_node in result): result.append(ts.end_node)
+	var ne := RoadGraph.find_nearest(end, RoadGraph.SNAP_RADIUS)
+	if ne != null and not (ne in result): result.append(ne)
+	# A segment being split is excluded separately through t_segments. Its two
+	# distant endpoint nodes are NOT shared by the new road and must not disable
+	# collision checks against every other segment attached to those endpoints.
 	return result
 
 func _destroy_preview() -> void:
@@ -1213,6 +1219,8 @@ func _start_move_drag(target_type: String, target_seg: RoadSegment, is_start: bo
 	_move_backup_nodes.clear()
 	_move_drag_start_handles.clear()
 	_move_drag_start_segment_offset = 0.0
+	_move_drag_handle_cursor_offset = Vector3.ZERO
+	_move_drag_handle_start_vector = Vector3.ZERO
 	_move_alt_enabled = false
 	_move_alt_node = null
 	_move_alt_start_handles.clear()
@@ -1256,17 +1264,42 @@ func _start_move_drag(target_type: String, target_seg: RoadSegment, is_start: bo
 
 	elif target_type == "handle":
 		_move_backup_curves[_move_drag_segment] = _move_drag_segment.curve.duplicate()
+		var endpoint_pos: Vector3 = _move_drag_segment.get_endpoint_position(is_start)
+		_move_drag_handle_start_vector = _get_endpoint_handle_vector(_move_drag_segment, is_start, true)
+		var handle_target: Vector3 = endpoint_pos + Vector3(
+			_move_drag_handle_start_vector.x, 0.0, _move_drag_handle_start_vector.z
+		)
+		var handle_plane := Plane(Vector3.UP, endpoint_pos.y)
+		var mouse_ray: Dictionary = _get_mouse_ray()
+		if not mouse_ray.is_empty():
+			var plane_hit: Variant = handle_plane.intersects_ray(mouse_ray["origin"], mouse_ray["dir"])
+			if plane_hit != null:
+				_move_drag_handle_cursor_offset = handle_target - plane_hit
+				_move_drag_handle_cursor_offset.y = 0.0
 		if Input.is_key_pressed(KEY_ALT):
 			_capture_alt_locked_handles()
 
 	elif target_type == "segment":
 		_move_backup_curves[_move_drag_segment] = _move_drag_segment.curve.duplicate()
 		var last: int = _move_drag_segment.curve.point_count - 1
-		_move_drag_start_handles[_move_drag_segment] = {
-			"out": _move_drag_segment.curve.get_point_out(0),
-			"in": _move_drag_segment.curve.get_point_in(last)
-		}
 		var chord: Vector3 = _move_drag_segment.get_endpoint_position(false) - _move_drag_segment.get_endpoint_position(true)
+		var straight_out: Vector3 = chord / 3.0
+		var straight_in: Vector3 = -chord / 3.0
+		var initial_out: Vector3 = _move_drag_segment.curve.get_point_out(0)
+		var initial_in: Vector3 = _move_drag_segment.curve.get_point_in(last)
+		# Curve3D represents a straight two-point segment with both handles at
+		# zero. Adding a perpendicular bow directly to those vectors makes their
+		# direction jump sideways on the first drag update. Convert this specific
+		# straight-line case to its equivalent one-third-chord cubic controls first.
+		# Do not replace just one zero handle on an already-curved segment: that
+		# zero may be intentional and must remain part of its starting shape.
+		if initial_out.length_squared() < 0.0001 and initial_in.length_squared() < 0.0001:
+			initial_out = straight_out
+			initial_in = straight_in
+		_move_drag_start_handles[_move_drag_segment] = {
+			"out": initial_out,
+			"in": initial_in
+		}
 		chord.y = 0.0
 		if chord.length_squared() > 0.0001:
 			var perp := Vector3(-chord.normalized().z, 0.0, chord.normalized().x)
@@ -1350,27 +1383,37 @@ func _move_drag_update() -> void:
 	elif _move_drag_target == "handle":
 		var endpoint_pos: Vector3 = _move_drag_segment.get_endpoint_position(_move_drag_node_side)
 		var last: int = _move_drag_segment.curve.point_count - 1
-		var cur_handle: Vector3 = _move_drag_segment.curve.get_point_out(0) if _move_drag_node_side else _move_drag_segment.curve.get_point_in(last)
-		var length: float = cur_handle.length()
-
-		if length < 0.1:
-			var other_endpoint: Vector3 = _move_drag_segment.get_endpoint_position(not _move_drag_node_side)
-			length = endpoint_pos.distance_to(other_endpoint) / 3.0
-			var tangent: Vector3 = _move_drag_segment.get_endpoint_outward_tangent(_move_drag_node_side)
-			cur_handle = tangent * length
-
-		var dir: Vector3 = (hit - endpoint_pos).normalized()
-		if dir.length_squared() < 0.0001: return
-		var new_handle: Vector3 = dir * length
-
-		# Preserve the original grade contribution while rotating the handle in XZ.
-		var orig_xz: float = Vector2(cur_handle.x, cur_handle.z).length()
-		var orig_y: float = absf(cur_handle.y)
-		var target_xz: float = Vector2(new_handle.x, new_handle.z).length()
-		if orig_xz > 0.01 and target_xz > 0.01:
-			var new_y: float = orig_y * (target_xz / orig_xz) * signf(cur_handle.y)
-			new_handle.y = new_y
-		new_handle = new_handle.normalized() * length
+		var other_endpoint: Vector3 = _move_drag_segment.get_endpoint_position(not _move_drag_node_side)
+		var segment_length: float = endpoint_pos.distance_to(other_endpoint)
+		# The cyan handle is the Bezier control point. Keep the mouse-to-control-
+		# point offset captured at click time, so the first movement is continuous
+		# even when the road endpoint is elevated or the camera is perspective.
+		var target_handle_point: Vector3 = hit + _move_drag_handle_cursor_offset
+		var horizontal_handle: Vector2 = Vector2(
+			target_handle_point.x - endpoint_pos.x,
+			target_handle_point.z - endpoint_pos.z
+		)
+		var max_handle_length: float = maxf(segment_length * 0.75, 0.25)
+		var vertical_handle: float = clampf(_move_drag_handle_start_vector.y, -max_handle_length, max_handle_length)
+		var max_horizontal_length: float = sqrt(maxf(0.0, max_handle_length * max_handle_length - vertical_handle * vertical_handle))
+		if horizontal_handle.length() > max_horizontal_length and horizontal_handle.length() > 0.0001:
+			horizontal_handle = horizontal_handle.normalized() * max_horizontal_length
+		# Keep a small selectable handle rather than letting it collapse to a zero
+		# vector, which the gizmo renderer would otherwise replace with its visual
+		# straight-road fallback at one-third of the segment length.
+		var min_handle_length: float = minf(maxf(segment_length * 0.025, 0.15), max_handle_length)
+		var current_handle_length: float = Vector3(horizontal_handle.x, vertical_handle, horizontal_handle.y).length()
+		if current_handle_length < min_handle_length:
+			var handle_direction: Vector2 = horizontal_handle.normalized()
+			if handle_direction.length_squared() < 0.0001:
+				handle_direction = Vector2(_move_drag_handle_start_vector.x, _move_drag_handle_start_vector.z).normalized()
+			if handle_direction.length_squared() < 0.0001:
+				var fallback_tangent: Vector3 = _move_drag_segment.get_endpoint_outward_tangent(_move_drag_node_side)
+				handle_direction = Vector2(fallback_tangent.x, fallback_tangent.z).normalized()
+			var required_horizontal: float = sqrt(maxf(0.0, min_handle_length * min_handle_length - vertical_handle * vertical_handle))
+			horizontal_handle = handle_direction * required_horizontal
+		var new_handle: Vector3 = Vector3(horizontal_handle.x, vertical_handle, horizontal_handle.y)
+		var dir := new_handle.normalized()
 
 		if _move_drag_node_side:
 			_move_drag_segment.curve.set_point_out(0, new_handle)
@@ -1378,7 +1421,7 @@ func _move_drag_update() -> void:
 			_move_drag_segment.curve.set_point_in(last, new_handle)
 		_move_drag_segment.rebuild_mesh()
 
-		if _move_alt_enabled:
+		if _move_alt_enabled and dir.length_squared() > 0.0001:
 			_apply_alt_locked_handles(dir, new_handle)
 
 		_update_move_gizmos()
@@ -1407,7 +1450,10 @@ func _move_drag_update() -> void:
 		var last: int = seg.curve.point_count - 1
 		var new_out: Vector3 = start_handles["out"] + handle_offset
 		var new_in: Vector3 = start_handles["in"] + handle_offset
-		var max_handle: float = chord_len / 3.0
+		# Allow a controlled amount of handle growth as the road is bowed.
+		# The cap scales with this segment's length rather than keeping a fixed
+		# one-third-chord magnitude.
+		var max_handle: float = maxf(chord_len * 0.75, maxf(start_handles["out"].length(), start_handles["in"].length()))
 		if new_out.length() > max_handle:
 			new_out = new_out.normalized() * max_handle
 		if new_in.length() > max_handle:
@@ -1444,6 +1490,8 @@ func _move_click_released() -> void:
 	_move_backup_curves.clear()
 	_move_backup_nodes.clear()
 	_move_drag_start_handles.clear()
+	_move_drag_handle_cursor_offset = Vector3.ZERO
+	_move_drag_handle_start_vector = Vector3.ZERO
 	_move_alt_enabled = false
 	_move_alt_node = null
 	_move_alt_start_handles.clear()
@@ -1463,10 +1511,6 @@ func _is_move_valid(moved_segments: Array) -> bool:
 			if s2 == null or s2.curve == null or s2.road_type == null:
 				continue
 			if s1 == s2 or s2 in moved_segments:
-				continue
-			if s1.start_node == s2.start_node or s1.start_node == s2.end_node:
-				continue
-			if s1.end_node == s2.start_node or s1.end_node == s2.end_node:
 				continue
 
 			var hw2: float = s2.road_type.total_width() * 0.5
@@ -1490,6 +1534,12 @@ func _is_move_valid(moved_segments: Array) -> bool:
 					# by RoadOps.is_placement_valid(). Without this, wide roads can
 					# falsely collide with bridges or ramps passing above/below them.
 					if float(closest["height_difference"]) < MOVE_VERTICAL_CLEARANCE:
+						# The local collision region must cover both road widths. This
+						# also lets the exact same logical node be handled as a local
+						# junction rather than skipping its entire connected segments.
+						var junction_zone_radius: float = hw1 + hw2 + 1.0
+						if _is_move_overlap_inside_local_junction(s1, s2, closest, junction_zone_radius):
+							continue
 						return false
 	return true
 
@@ -1534,7 +1584,40 @@ func _get_segment_pair_closest_points_2d(a0: Vector3, a1: Vector3, b0: Vector3, 
 	return {
 		"distance": closest_a_xz.distance_to(closest_b_xz),
 		"height_difference": absf(closest_a_y - closest_b_y),
+		"height_a": closest_a_y,
+		"height_b": closest_b_y,
+		"point_a": closest_a_xz,
+		"point_b": closest_b_xz,
 	}
+
+
+func _is_move_overlap_inside_local_junction(s1: RoadSegment, s2: RoadSegment, closest: Dictionary, zone_radius: float) -> bool:
+	var endpoints_a: Array = [s1.start_node, s1.end_node]
+	var endpoints_b: Array = [s2.start_node, s2.end_node]
+	var point_a: Vector2 = closest["point_a"]
+	var point_b: Vector2 = closest["point_b"]
+	for node_a in endpoints_a:
+		if node_a == null:
+			continue
+		for node_b in endpoints_b:
+			if node_b == null:
+				continue
+			if node_a.position.distance_to(node_b.position) > zone_radius:
+				continue
+			if absf(node_a.position.y - node_b.position.y) > 1.5:
+				continue
+			var center_y: float = (node_a.position.y + node_b.position.y) * 0.5
+			if absf(float(closest["height_a"]) - center_y) > 1.5 or absf(float(closest["height_b"]) - center_y) > 1.5:
+				continue
+			var center_xz := Vector2(
+				(node_a.position.x + node_b.position.x) * 0.5,
+				(node_a.position.z + node_b.position.z) * 0.5
+			)
+			# Both centerlines must overlap close to this pair of endpoints.
+			# This does not exempt intersections farther down either road.
+			if point_a.distance_to(center_xz) <= zone_radius and point_b.distance_to(center_xz) <= zone_radius:
+				return true
+	return false
 
 
 func _point_segment_parameter_2d(point: Vector2, start: Vector2, end: Vector2) -> float:

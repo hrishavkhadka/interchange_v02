@@ -101,15 +101,28 @@ static func is_placement_valid(
 	
 	var new_length := new_curve.get_baked_length()
 	var new_steps := maxi(2, int(new_length / 5.0))
+	# Only nodes at the actual proposed endpoints define local junction envelopes.
+	# t_segments may reference a long road whose far endpoint is nowhere near the
+	# new connection, so those distant nodes must not create extra exemptions.
+	var local_junction_centers: Array[Vector3] = []
+	for shared_node in sharing_nodes:
+		if shared_node == null:
+			continue
+		if shared_node.position.distance_to(start) <= RoadGraph.SNAP_RADIUS or shared_node.position.distance_to(end) <= RoadGraph.SNAP_RADIUS:
+			local_junction_centers.append(shared_node.position)
 	
 	for seg in RoadGraph.segments:
-		if seg.start_node == null or seg.end_node == null: continue
+		if seg == null or seg.start_node == null or seg.end_node == null or seg.curve == null or seg.road_type == null:
+			continue
 		if seg in t_segments: continue
-		if seg.start_node in sharing_nodes or seg.end_node in sharing_nodes: continue
+		# Keep connected roads in the collision pass. Their overlap at the node
+		# is handled by the small local-junction exemption below; skipping the
+		# entire segment here would also hide unrelated crossings farther away.
 		
 		var b_hw: float = seg.road_type.total_width() * 0.5
 		var length := seg.curve.get_baked_length()
 		var steps := maxi(2, int(length / 5.0))
+		var combined_half_width: float = new_half_width + b_hw - 0.01
 		
 		for i in range(new_steps):
 			var a0 := new_curve.sample_baked((float(i)/new_steps) * new_length)
@@ -118,14 +131,103 @@ static func is_placement_valid(
 			for j in range(steps):
 				var b0 := seg.curve.sample_baked((float(j)/steps) * length)
 				var b1 := seg.curve.sample_baked((float(j+1)/steps) * length)
+				var closest: Dictionary = _seg_seg_closest_points_2d(a0, a1, b0, b1)
+				if float(closest["distance"]) >= combined_half_width:
+					continue
 				
-				# Check vertical clearance (5.0m)
-				var dy_clearance := absf(a0.y - b0.y)
-				if dy_clearance < 5.0:
-					var d := _seg_seg_min_dist_2d(Vector2(a0.x, a0.z), Vector2(a1.x, a1.z), Vector2(b0.x, b0.z), Vector2(b1.x, b1.z))
-					if d < new_half_width + b_hw - 0.01:
-						return false
+				var height_a: float = lerpf(a0.y, a1.y, float(closest["t_a"]))
+				var height_b: float = lerpf(b0.y, b1.y, float(closest["t_b"]))
+				if absf(height_a - height_b) >= 5.0:
+					continue
+
+				# A nearby waypoint can put the end of another approach inside the
+				# footprint of this junction. Treat only the local overlap as part of
+				# the same junction region; collisions farther along either road still
+				# invalidate placement.
+				if _overlap_inside_local_junction(seg, closest, local_junction_centers, new_half_width, b_hw, height_a, height_b):
+					continue
+				return false
 	return true
+
+
+static func _overlap_inside_local_junction(
+		seg: RoadSegment,
+		closest: Dictionary,
+		junction_centers: Array[Vector3],
+		new_half_width: float,
+		existing_half_width: float,
+		height_a: float,
+		height_b: float) -> bool:
+	if junction_centers.is_empty():
+		return false
+	# Both road half-widths contribute to the shared junction footprint.
+	var radius: float = new_half_width + existing_half_width + 1.0
+	var endpoint_near_center: bool = false
+	for center in junction_centers:
+		# Only merge geometry belonging to the same elevation layer. A nearby
+		# overpass must still respect the normal vertical-clearance rule.
+		if absf(height_a - center.y) > 1.5 or absf(height_b - center.y) > 1.5:
+			continue
+		var center_xz := Vector2(center.x, center.z)
+		endpoint_near_center = false
+		if seg.start_node != null and seg.start_node.position.distance_to(center) <= radius:
+			endpoint_near_center = true
+		if seg.end_node != null and seg.end_node.position.distance_to(center) <= radius:
+			endpoint_near_center = true
+		if not endpoint_near_center:
+			continue
+		var point_a: Vector2 = closest["point_a"]
+		var point_b: Vector2 = closest["point_b"]
+		if point_a.distance_to(center_xz) <= radius and point_b.distance_to(center_xz) <= radius:
+			return true
+	return false
+
+
+static func _seg_seg_closest_points_2d(a0: Vector3, a1: Vector3, b0: Vector3, b1: Vector3) -> Dictionary:
+	var a0_xz := Vector2(a0.x, a0.z)
+	var a1_xz := Vector2(a1.x, a1.z)
+	var b0_xz := Vector2(b0.x, b0.z)
+	var b1_xz := Vector2(b1.x, b1.z)
+	var best_t_a: float = 0.0
+	var best_t_b: float = 0.0
+	var intersection: Variant = _seg_intersect_2d(a0_xz, a1_xz, b0_xz, b1_xz)
+	if intersection != null:
+		var intersection_point: Vector2 = intersection
+		best_t_a = _point_segment_parameter_2d(intersection_point, a0_xz, a1_xz)
+		best_t_b = _point_segment_parameter_2d(intersection_point, b0_xz, b1_xz)
+	else:
+		var candidates: Array[Vector2] = [
+			Vector2(0.0, _point_segment_parameter_2d(a0_xz, b0_xz, b1_xz)),
+			Vector2(1.0, _point_segment_parameter_2d(a1_xz, b0_xz, b1_xz)),
+			Vector2(_point_segment_parameter_2d(b0_xz, a0_xz, a1_xz), 0.0),
+			Vector2(_point_segment_parameter_2d(b1_xz, a0_xz, a1_xz), 1.0),
+		]
+		var best_distance_squared: float = INF
+		for candidate in candidates:
+			var point_a: Vector2 = a0_xz.lerp(a1_xz, candidate.x)
+			var point_b: Vector2 = b0_xz.lerp(b1_xz, candidate.y)
+			var distance_squared: float = point_a.distance_squared_to(point_b)
+			if distance_squared < best_distance_squared:
+				best_distance_squared = distance_squared
+				best_t_a = candidate.x
+				best_t_b = candidate.y
+	var closest_a: Vector2 = a0_xz.lerp(a1_xz, best_t_a)
+	var closest_b: Vector2 = b0_xz.lerp(b1_xz, best_t_b)
+	return {
+		"distance": closest_a.distance_to(closest_b),
+		"point_a": closest_a,
+		"point_b": closest_b,
+		"t_a": best_t_a,
+		"t_b": best_t_b,
+	}
+
+
+static func _point_segment_parameter_2d(point: Vector2, start: Vector2, end: Vector2) -> float:
+	var direction: Vector2 = end - start
+	var length_squared: float = direction.length_squared()
+	if length_squared < 0.000001:
+		return 0.0
+	return clampf((point - start).dot(direction) / length_squared, 0.0, 1.0)
 
 static func _get_closest_point_on_curve(p: Vector3, curve: Curve3D, length: float) -> Dictionary:
 	var samples := 16
