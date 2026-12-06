@@ -4,7 +4,7 @@ extends Node3D
 const LINE_WIDTH: float = 0.08
 const TICK_HALF: float = 0.55
 const MAX_TICKS: int = 10
-const NEAR_RAY_RADIUS: float = 15.0
+const NEAR_RAY_RADIUS: float = 10.0
 const LIFT: float = 0.05
 
 var _mesh: MeshInstance3D

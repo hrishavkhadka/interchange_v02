@@ -1,20 +1,55 @@
 class_name SnapResolver
 extends RefCounted
 
-const NODE_SNAP_RADIUS: float = 5.0
-const WAYPOINT_SNAP_RADIUS: float = 2.0
+const NODE_SNAP_RADIUS: float = 1.75
+const WAYPOINT_SNAP_RADIUS: float = 0.70
 const ANGLE_TOLERANCE_DEG: float = 9.0
-const GUIDE_SNAP_RADIUS: float = 2.5
+const GUIDE_SNAP_RADIUS: float = 1.25
 const JUNCTION_SNAP_HEIGHT_TOLERANCE: float = 1.5
-const NODE_CENTER_CORE_RADIUS: float = 1.5
+const NODE_CENTER_CORE_RADIUS: float = 0.65
+const SEGMENT_ENDPOINT_EXCLUSION: float = 0.45
+
+# A cyan junction-region attachment may grow a junction only within a
+# width-scaled envelope. The absolute cap prevents repeated attachments from
+# creating arbitrarily large/elongated junction regions.
+const JUNCTION_PORT_EXTENT_FACTOR: float = 0.90
+const JUNCTION_PORT_EXTENT_MIN: float = 6.0
+const JUNCTION_PORT_EXTENT_MAX: float = 30.0
+const JUNCTION_FOOTPRINT_AREA_FACTOR: float = 1.25
 
 static func resolve_position(raw: Vector3, ray_origin: Vector3, ray_dir: Vector3, settings: BuildSettings, road_type: RoadType) -> Dictionary:
-	# A junction-region target is deliberately different from a node target:
-	# it keeps the cursor's physical XZ position while retaining the junction's
-	# logical RoadNode identity. RoadSegment.curve will store the resulting port
-	# offset when the new connection is created.
-	if settings.snap_junction:
-		var junction_node: RoadNode = _find_snap_junction_region(raw)
+	var node_candidate: RoadNode = null
+	if settings.snap_node:
+		node_candidate = _find_snap_node_ray(ray_origin, ray_dir, raw.y)
+		# The small center core is reserved for an unambiguous green node snap.
+		# Outside that core, lane snapping gets priority so a nearby node or
+		# waypoint cannot steal a lane target along a junction approach.
+		if node_candidate != null:
+			var node_center_distance := Vector2(
+				node_candidate.position.x - raw.x,
+				node_candidate.position.z - raw.z).length()
+			if node_center_distance <= NODE_CENTER_CORE_RADIUS:
+				return _node_snap_result(node_candidate)
+
+	# Lane targets take priority over broad junction and road-footprint targets.
+	# This makes individual lane selection reliable close to junctions/waypoints.
+	if settings.snap_lane:
+		var lane_hit: Variant = RoadOps.find_lane_under_point(raw)
+		if lane_hit != null:
+			var lane_segment: RoadSegment = lane_hit["segment"]
+			var lane_point: Vector3 = lane_hit["point"]
+			if _point_is_away_from_segment_endpoints(lane_segment, lane_point):
+				return {
+					"point": lane_point, "kind": "lane", "t_segment": lane_segment,
+					"target_node": null, "target_segment": lane_segment,
+					"bake_dist": -1.0, "guide_dir": null,
+				}
+
+	# The junction-region target uses the actual visible junction footprint.
+	# There is no fixed-radius offset from the logical node center; the only
+	# additional restriction is the width-scaled maximum growth envelope.
+	if settings.snap_junction and road_type != null:
+		var junction_node: RoadNode = _find_snap_junction_region(raw, road_type)
 		if junction_node != null:
 			var port_position := Vector3(raw.x, junction_node.position.y, raw.z)
 			return {
@@ -27,57 +62,32 @@ static func resolve_position(raw: Vector3, ray_origin: Vector3, ray_dir: Vector3
 				"guide_dir": null,
 			}
 
-
-	# Exact center-node snapping follows junction-region snapping; a small core around the center stays reserved for it.
-	if settings.snap_node:
-		var n := _find_snap_node_ray(ray_origin, ray_dir, raw.y)
-		if n != null:
-			return {
-				"point": n.position,
-				"kind": "node",
-				"t_segment": null,
-				"target_node": n,
-				"target_segment": null,
-				"bake_dist": -1.0,
-				"guide_dir": null,
-			}
-
-	# Road/lane targets are checked after junction regions. Disable Junction area
-	# in the snap toolbar when an approach segment must be split inside its patch.
-	if settings.snap_lane:
-		var l: Variant = RoadOps.find_lane_under_point(raw)
-		if l != null:
-			var seg: RoadSegment = l["segment"]
-			var p: Vector3 = l["point"]
-			if _point_is_away_from_segment_endpoints(seg, p):
-				return {
-					"point": p, "kind": "lane", "t_segment": seg,
-					"target_node": null, "target_segment": seg,
-					"bake_dist": -1.0, "guide_dir": null,
-				}
+	# A node/waypoint that did not win the tiny center-core test can still be
+	# selected when neither a lane nor a junction region is under the cursor.
+	if node_candidate != null:
+		return _node_snap_result(node_candidate)
 
 	if settings.snap_segment:
-		var s: Variant = RoadOps.find_segment_under_point(raw)
-		if s != null:
-			var seg: RoadSegment = s["segment"]
-			var p: Vector3 = s["point"]
-			if _point_is_away_from_segment_endpoints(seg, p):
+		var segment_hit: Variant = RoadOps.find_segment_under_point(raw)
+		if segment_hit != null:
+			var segment: RoadSegment = segment_hit["segment"]
+			var segment_point: Vector3 = segment_hit["point"]
+			if _point_is_away_from_segment_endpoints(segment, segment_point):
 				return {
-					"point": p, "kind": "segment", "t_segment": seg,
-					"target_node": null, "target_segment": seg,
-					"bake_dist": float(s.get("bake_dist", -1.0)),
+					"point": segment_point, "kind": "segment", "t_segment": segment,
+					"target_node": null, "target_segment": segment,
+					"bake_dist": float(segment_hit.get("bake_dist", -1.0)),
 					"guide_dir": null,
 				}
 
-
 	if settings.snap_guide and road_type != null:
-		var gp: Variant = _try_guide_snap(raw, road_type.lane_width, settings.snap_length)
-		if gp != null:
-			var g: Dictionary = gp
+		var guide_hit: Variant = _try_guide_snap(raw, road_type.lane_width, settings.snap_length)
+		if guide_hit != null:
+			var guide: Dictionary = guide_hit
 			return {
-				"point": g["point"], "kind": "guide", "t_segment": null,
+				"point": guide["point"], "kind": "guide", "t_segment": null,
 				"target_node": null, "target_segment": null,
-				"bake_dist": -1.0, "guide_dir": g["dir"],
+				"bake_dist": -1.0, "guide_dir": guide["dir"],
 			}
 
 	return {
@@ -86,15 +96,27 @@ static func resolve_position(raw: Vector3, ray_origin: Vector3, ray_dir: Vector3
 		"bake_dist": -1.0, "guide_dir": null,
 	}
 
+
+static func _node_snap_result(node: RoadNode) -> Dictionary:
+	return {
+		"point": node.position,
+		"kind": "node",
+		"t_segment": null,
+		"target_node": node,
+		"target_segment": null,
+		"bake_dist": -1.0,
+		"guide_dir": null,
+	}
+
 static func _point_is_away_from_segment_endpoints(seg: RoadSegment, point: Vector3) -> bool:
 	if seg == null:
 		return false
-	return point.distance_to(seg.get_endpoint_position(true)) > 1.0 \
-		and point.distance_to(seg.get_endpoint_position(false)) > 1.0
+	return point.distance_to(seg.get_endpoint_position(true)) > SEGMENT_ENDPOINT_EXCLUSION \
+		and point.distance_to(seg.get_endpoint_position(false)) > SEGMENT_ENDPOINT_EXCLUSION
 
 static func _find_snap_node_ray(origin: Vector3, dir: Vector3, reference_height: float) -> RoadNode:
 	var best: RoadNode = null
-	var best_d: float = 5.0
+	var best_d: float = NODE_SNAP_RADIUS
 	for n in RoadGraph.nodes:
 		if absf(n.position.y - reference_height) > JUNCTION_SNAP_HEIGHT_TOLERANCE:
 			continue
@@ -110,7 +132,7 @@ static func _find_snap_node_ray(origin: Vector3, dir: Vector3, reference_height:
 			best = n
 	return best
 
-static func _find_snap_junction_region(raw: Vector3) -> RoadNode:
+static func _find_snap_junction_region(raw: Vector3, road_type: RoadType) -> RoadNode:
 	var best: RoadNode = null
 	var best_center_distance: float = INF
 	var raw_xz := Vector2(raw.x, raw.z)
@@ -121,17 +143,55 @@ static func _find_snap_junction_region(raw: Vector3) -> RoadNode:
 			continue
 		if absf(node.position.y - raw.y) > JUNCTION_SNAP_HEIGHT_TOLERANCE:
 			continue
-		var center_distance: float = Vector2(node.position.x - raw.x, node.position.z - raw.z).length()
-		# Keep the exact logical center distinct from the offset-port area.
-		if center_distance < NODE_CENTER_CORE_RADIUS:
+		if not JunctionMesh.contains_xz(node, raw_xz, 0.05):
 			continue
-		if not JunctionMesh.contains_xz(node, raw_xz, 0.25):
+		if not _within_junction_growth_budget(node, raw_xz, road_type):
 			continue
-		center_distance *= center_distance
-		if center_distance < best_center_distance:
-			best_center_distance = center_distance
+		var center_distance_squared: float = Vector2(node.position.x - raw.x, node.position.z - raw.z).length_squared()
+		if center_distance_squared < best_center_distance:
+			best_center_distance = center_distance_squared
 			best = node
 	return best
+
+
+static func _within_junction_growth_budget(node: RoadNode, candidate_port: Vector2, incoming_road_type: RoadType) -> bool:
+	if node == null or incoming_road_type == null:
+		return false
+
+	var incoming_width: float = incoming_road_type.total_width()
+	var sum_width_squared: float = incoming_width * incoming_width
+	for entry in node.segment_ends:
+		var connection: Dictionary = entry
+		var segment_value: Variant = connection.get("segment")
+		if not is_instance_valid(segment_value):
+			continue
+		var segment: RoadSegment = segment_value
+		if segment.road_type == null:
+			continue
+		var width: float = segment.road_type.total_width()
+		sum_width_squared += width * width
+
+	# Root-sum-square width scaling grows with the connected approaches, but
+	# more slowly than a simple sum. The absolute cap prevents chained cyan
+	# attachments from creating indefinitely large junctions.
+	var max_extent: float = clampf(
+		sqrt(sum_width_squared) * JUNCTION_PORT_EXTENT_FACTOR,
+		JUNCTION_PORT_EXTENT_MIN,
+		JUNCTION_PORT_EXTENT_MAX)
+	var center := Vector2(node.position.x, node.position.z)
+	if candidate_port.distance_to(center) + incoming_road_type.total_width() * 0.5 > max_extent:
+		return false
+
+	# Also reject further cyan growth when the existing patch itself has already
+	# exceeded the width-scaled area budget. Phase 4 will replace this hull-area
+	# check with a cap on the final concave junction footprint.
+	var footprint: PackedVector2Array = JunctionMesh.get_footprint_xz(node)
+	if footprint.size() >= 3:
+		var existing_area: float = RoadOps._polygon_area(footprint)
+		var max_area: float = JUNCTION_FOOTPRINT_AREA_FACTOR * sum_width_squared
+		if existing_area > max_area:
+			return false
+	return true
 
 static func _try_guide_snap(raw: Vector3, lane_w: float, snap_to_ticks: bool) -> Variant:
 	var max_len: float = lane_w * 10.0

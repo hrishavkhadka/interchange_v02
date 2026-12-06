@@ -3,8 +3,8 @@ extends RefCounted
 
 const MIN_OVERLAP_AREA: float = 0.02
 const GRADE_SEPARATION_CLEARANCE: float = 5.0
-const JUNCTION_OVERLAP_AREA_FACTOR: float = 4.0
-const JUNCTION_OVERLAP_LENGTH_FACTOR: float = 4.0
+const JUNCTION_OVERLAP_AREA_FACTOR: float = 6.0
+const JUNCTION_OVERLAP_LENGTH_FACTOR: float = 6.0
 
 static func find_crossings(start: Vector3, end: Vector3) -> Array:
 	var result: Array = []
@@ -49,8 +49,13 @@ static func find_segment_under_point(pos: Vector3) -> Variant:
 		var closest_point: Vector3 = res["point"]
 		if absf(closest_point.y - pos.y) > 1.5: continue
 		var half_w: float = seg.road_type.total_width() * 0.5
-		
-		if flat_dist <= half_w and flat_dist < best_dist:
+		# Segment snapping is a centerline target, not a blanket capture over
+		# the full width of a wide road. Individual lane snapping is evaluated
+		# first and remains available across each lane's own capture corridor.
+		var centerline_snap_radius: float = minf(
+			half_w, maxf(0.75, seg.road_type.lane_width * 0.55))
+
+		if flat_dist <= centerline_snap_radius and flat_dist < best_dist:
 			best_dist = flat_dist
 			best = { "segment": seg, "point": res["point"], "bake_dist": res["bake"] }
 	return best

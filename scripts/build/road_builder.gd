@@ -387,7 +387,7 @@ func _update() -> void:
 	var hit_raw: Variant = _ground_hit()
 	if hit_raw == null: return
 	var hit: Vector3 = hit_raw
-	_guidelines.update(hit, road_type)
+	_update_guidelines(hit)
 	
 	if _stage == BuildStage.STRAIGHT_END:
 		var final := _resolve_end(hit, _p_start, _start_t_segment, _start_guide_dir)
@@ -503,6 +503,14 @@ func _build_s_curve(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3) -> Curve
 
 # ---------------------------------------------------------------- utils
 
+func _update_guidelines(cursor: Vector3) -> void:
+	if _guidelines == null:
+		return
+	if settings != null and settings.snap_guide:
+		_guidelines.update(cursor, road_type)
+	else:
+		_guidelines.clear()
+
 func _update_hover() -> void:
 	var hit_raw: Variant = _ground_hit(_current_elevation)
 	if hit_raw == null:
@@ -510,7 +518,7 @@ func _update_hover() -> void:
 		if _guidelines != null: _guidelines.clear()
 		return
 	var hit: Vector3 = hit_raw
-	if _guidelines != null: _guidelines.update(hit, road_type)
+	_update_guidelines(hit)
 	
 	var ray := _get_mouse_ray()
 	var r := SnapResolver.resolve_position(hit, ray["origin"], ray["dir"], settings, road_type)
@@ -524,7 +532,10 @@ func _snap_color_for_kind(kind: String) -> Color:
 		"node":
 			return Color(0.25, 1.0, 0.35)
 		"lane":
-			return Color(0.65, 0.45, 1.0)
+			# Lane and segment snaps both represent a road-surface attachment.
+			# Keep one colour to avoid an apparent snap-mode flicker while moving
+			# between trimmed lane geometry and the underlying road centerline.
+			return Color(1.0, 0.55, 0.2)
 		"junction":
 			return Color(0.2, 0.85, 1.0)
 		"segment":
@@ -647,8 +658,11 @@ func _resolve_end(raw: Vector3, origin: Vector3, origin_t_seg: Variant, origin_g
 		var start_node_value: Variant = _start_snap_target.get("node")
 		if start_node_value is RoadNode:
 			start_node_target = start_node_value
+		# Turning Guideline off also disables a guide direction captured earlier
+		# in the current road-building operation.
+		var active_guide: Variant = origin_guide if settings.snap_guide else null
 		var dir_r := SnapResolver.resolve_direction(
-			origin, pos, origin_t_seg, origin_guide, settings, start_node_target)
+			origin, pos, origin_t_seg, active_guide, settings, start_node_target)
 		pos = dir_r["point"]
 		dir_kind = dir_r["kind"]
 

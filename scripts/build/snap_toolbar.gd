@@ -6,7 +6,7 @@ signal settings_changed
 var _settings: BuildSettings
 var _all_button: CheckButton
 var _snap_buttons: Array[CheckButton] = []
-var _snap_props: Array[String] = ["snap_node", "snap_junction", "snap_lane", "snap_segment", "snap_guide", "snap_length", "snap_angle"]
+var _snap_props: Array[String] = ["snap_node", "snap_lane", "snap_junction", "snap_segment", "snap_guide", "snap_length", "snap_angle"]
 
 func setup(s: BuildSettings) -> void:
 	_settings = s
@@ -62,8 +62,16 @@ func _add_toggle(parent: Control, prop: String) -> void:
 	}
 	var b := CheckButton.new()
 	b.text = labels.get(prop, prop)
-	if prop == "snap_junction":
-		b.tooltip_text = "Attach a road endpoint to an existing junction patch at the cursor position, preserving that position as an offset port"
+	if prop == "snap_node":
+		b.tooltip_text = "Snap to a logical node center. The small center target takes priority over lane snapping"
+	elif prop == "snap_lane":
+		b.tooltip_text = "Snap to an individual lane centerline. Lane targets take priority over junction regions and road centerlines"
+	elif prop == "snap_junction":
+		b.tooltip_text = "Attach inside the visible junction patch, preserving the cursor position as an offset port. The patch is subject to a width-scaled growth limit"
+	elif prop == "snap_segment":
+		b.tooltip_text = "Snap near a road segment centerline when no lane or junction target is selected"
+	elif prop == "snap_guide":
+		b.tooltip_text = "Show and snap to construction guidelines. Turning this off also disables stored guideline direction snapping"
 	b.button_pressed = _settings.get(prop)
 	b.toggled.connect(func(on: bool) -> void:
 		_settings.set(prop, on)
