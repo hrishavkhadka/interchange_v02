@@ -12,6 +12,9 @@ var map_label: String = ""
 var demand: Dictionary = {}
 var segment_ends: Array = []
 var forced_junction: bool = false
+# True only when a generated waypoint was promoted automatically by road attachment.
+# Manual junction forcing remains persistent when its incident road is removed.
+var auto_promoted_to_junction: bool = false
 var pillar_instance: MeshInstance3D = null
 
 # Derived junction geometry is cached per logical node. The signatures are

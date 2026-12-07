@@ -27,20 +27,20 @@ The footprint is calculated from the current `RoadNode.segment_ends` and each at
 1. Build lane curves for every connected approach.
 2. Retain the outermost lane on each side for each entry/exit role.
 3. Intersect entry-lane and exit-lane tangent lines belonging to different road approaches.
-4. For each outer-lane side of the target approach, select the usable intersection closest to that physical port.
-5. Place the boundary station 2 m outward from that intersection, projected onto the approach's outward axis.
-6. Clamp the result to 40% of that segment's length.
+4. For each outer-lane side of the target approach, prefer an intersection lying on that actual segment. If several do, select the most inward one; if none do, retain a backward-extended intersection before considering one beyond the far end.
+5. Place the boundary station a fixed 2 m back toward the junction from the selected intersection, measured along that lane's outward axis.
+6. Apply a 2 m geometric minimum and clamp the result to 40% of that segment's length.
 
-If an outer-lane side has no usable tangent intersection, a width-based fallback is used. If the theoretical boundary would lie beyond the physical port into the junction, the depth clamps to zero rather than attempting to extend the road slab past its endpoint.
+If an outer-lane side has no usable tangent intersection, the 2 m geometric minimum is used. Tangents are infinite lines, so intersections behind the physical port remain available when a port has been positioned inside another road. The same per-port depth is used by the road slab, visible junction patch and lane-centerline trimming.
 
 The same per-port depth is used by the road slab, visible junction patch and lane-centerline trimming. This keeps the straight road/junction seams aligned. Curved junction perimeter generation remains convex-hull-based for now.
 
 ### Waypoint-overlap handling and absorption
 
-- Only generated, degree-two waypoints are eligible. Forced junctions, entry/exit nodes, labeled/demand nodes and road-profile changes are not absorbed.
+- Generated degree-two waypoints are eligible. Straight degree-two pass-through nodes created by road splitting are also eligible, even if they were not flagged as waypoints. Forced junctions, entry/exit nodes, labeled/demand nodes and road-profile changes are not absorbed.
 - A selected segment/lane split may overlap the adjacent segment at its generated waypoint when the overlap is width-scaled and local to that split/waypoint. This no longer requires absorption to be necessary or to pass preview validation before placement is allowed.
 - On commit, the tangent-derived desired boundary is checked against 40% of the particular junction-to-waypoint segment. Only when the desired depth exceeds that limit is absorption attempted.
-- Absorption merges the two adjacent segments into one candidate between their retained outer physical ports. Intermediate Move It shaping and intermediate elevation profile are discarded.
+- Absorption joins the two adjacent source curves into one multi-span Curve3D between their retained outer physical ports. The original Bezier positions and in/out handles are preserved across the removed waypoint, including the elevation profile.
 - The candidate is validated for grade (25% maximum), footprint collisions and vertical clearance before any graph mutation.
 - If validation fails, the waypoint remains and the junction boundary stays clamped to its 40% limit; the placement itself is not rejected solely because the merge failed.
 - Road type, lane layout, width, speed and slab profile must match across the two segments. Genuine junctions are never automatically merged.

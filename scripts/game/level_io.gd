@@ -83,6 +83,7 @@ func _serialize() -> Dictionary:
 			"is_exit": n.is_exit,
 			"map_label": n.map_label,
 			"forced_junction": n.forced_junction,
+			"auto_promoted_to_junction": n.auto_promoted_to_junction,
 			"demand": _demand_to_serializable(n, node_to_idx),
 		})
 
@@ -131,6 +132,7 @@ func _deserialize(data: Dictionary) -> void:
 		node.is_exit = bool(e.get("is_exit", false))
 		node.map_label = String(e.get("map_label", ""))
 		node.forced_junction = bool(e.get("forced_junction", false))
+		node.auto_promoted_to_junction = bool(e.get("auto_promoted_to_junction", false))
 		created_nodes.append(node)
 
 	var segments_data: Array = data.get("segments", [])

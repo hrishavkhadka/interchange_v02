@@ -6,7 +6,10 @@ const WAYPOINT_SNAP_RADIUS: float = 0.80
 const ANGLE_TOLERANCE_DEG: float = 9.0
 const GUIDE_SNAP_RADIUS: float = 1.25
 const JUNCTION_SNAP_HEIGHT_TOLERANCE: float = 1.5
+const JUNCTION_ATTACHMENT_HEIGHT_TOLERANCE: float = 3.5
 const NODE_CENTER_CORE_RADIUS: float = 2.25
+const LANE_ENDPOINT_NODE_SNAP_DISTANCE: float = 1.25
+const JUNCTION_LANE_ENDPOINT_PATCH_TOLERANCE: float = 2.5
 # Road-segment split snapping alone avoids the exact node endpoint. Lane snaps have no such exclusion.
 const SEGMENT_ENDPOINT_EXCLUSION: float = 0.45
 const LANE_WAYPOINT_ENDPOINT_PRIORITY_DISTANCE: float = 2.0
@@ -67,6 +70,15 @@ static func resolve_position(
 	var segment_hit: Variant = null
 	if settings.snap_segment:
 		segment_hit = RoadOps.find_segment_under_point(raw)
+	if lane_hit != null:
+		# A lane endpoint is already connected to its logical RoadNode. Treat a
+		# hit at a trimmed junction-lane endpoint as an attachment to that node,
+		# rather than splitting the underlying road a few metres before the node.
+		# This is also what makes the lane lines at the patch edge usable targets.
+		var lane_endpoint_target: Dictionary = _lane_endpoint_node_snap_result(lane_hit, raw)
+		if not lane_endpoint_target.is_empty():
+			return lane_endpoint_target
+
 	if lane_hit != null and segment_hit != null:
 		var lane_distance: float = float(lane_hit.get("dist", INF))
 		var segment_distance: float = float(segment_hit.get("dist", INF))
@@ -146,6 +158,58 @@ static func _lane_snap_result(lane_hit: Dictionary) -> Dictionary:
 	}
 
 
+static func _lane_endpoint_node_snap_result(lane_hit: Dictionary, raw: Vector3) -> Dictionary:
+	var lane_value: Variant = lane_hit.get("lane")
+	if not (lane_value is Lane):
+		return {}
+	var lane: Lane = lane_value
+	if lane.length < 0.1 or lane.from_node == null or lane.to_node == null:
+		return {}
+
+	var raw_bake_distance: float = float(lane_hit.get("bake_dist", -1.0))
+	if raw_bake_distance < 0.0:
+		return {}
+	var bake_distance: float = clampf(raw_bake_distance, 0.0, lane.length)
+	var from_distance: float = bake_distance
+	var to_distance: float = lane.length - bake_distance
+	var target_node: RoadNode = lane.from_node if from_distance <= to_distance else lane.to_node
+	var distance_to_endpoint: float = minf(from_distance, to_distance)
+	if target_node == null or not RoadGraph.nodes.has(target_node):
+		return {}
+
+	var road_type: RoadType = lane.segment.road_type if lane.segment != null else null
+	var endpoint_limit: float = LANE_ENDPOINT_NODE_SNAP_DISTANCE
+	if road_type != null:
+		endpoint_limit = maxf(endpoint_limit, road_type.lane_width * 0.75)
+	if distance_to_endpoint > endpoint_limit:
+		return {}
+	if absf(target_node.position.y - raw.y) > JUNCTION_ATTACHMENT_HEIGHT_TOLERANCE:
+		return {}
+
+	var is_junction_target: bool = target_node.segment_ends.size() >= 2 \
+		and not _is_generated_waypoint(target_node) and not target_node.is_pass_through()
+	if is_junction_target:
+		var patch_distance: float = JunctionMesh.distance_to_footprint_xz(
+			target_node, Vector2(raw.x, raw.z))
+		if patch_distance > JUNCTION_LANE_ENDPOINT_PATCH_TOLERANCE:
+			return {}
+	else:
+		# On an ordinary open endpoint or pass-through waypoint, require a much
+		# tighter endpoint hit so interior lane snaps continue to split the road.
+		if distance_to_endpoint > LANE_ENDPOINT_NODE_SNAP_DISTANCE:
+			return {}
+
+	return {
+		"point": lane_hit.get("point", raw),
+		"kind": "junction_lane" if is_junction_target else "node",
+		"t_segment": null,
+		"target_node": target_node,
+		"target_segment": null,
+		"bake_dist": -1.0,
+		"guide_dir": null,
+	}
+
+
 static func _segment_snap_result(segment_hit: Dictionary) -> Dictionary:
 	var segment: RoadSegment = segment_hit["segment"]
 	return {
@@ -168,7 +232,11 @@ static func _node_snap_result(node: RoadNode) -> Dictionary:
 	}
 
 static func _is_generated_waypoint(node: RoadNode) -> bool:
-	return node != null and node.is_waypoint and not node.forced_junction
+	# Once an interior waypoint has three or more incident roads it is a real
+	# junction, even if its origin flag remains is_waypoint=true. Only degree-one
+	# and degree-two unforced generated nodes retain the small waypoint snap radius.
+	return node != null and node.is_waypoint and not node.forced_junction \
+		and node.segment_ends.size() < 3
 
 
 static func _point_is_away_from_segment_endpoints(seg: RoadSegment, point: Vector3) -> bool:
@@ -209,10 +277,10 @@ static func _find_snap_node_core_ray(
 	var search_bounds := Rect2(search_center - Vector2.ONE * NODE_CENTER_CORE_RADIUS,
 		Vector2.ONE * NODE_CENTER_CORE_RADIUS * 2.0)
 	for node in RoadOps.query_nodes_in_bounds(search_bounds):
-		# Waypoints, including manually forced waypoints, should not steal an
-		# individual lane snap. They remain available through the normal lower-
-		# priority node snap after lane/segment targets have been considered.
-		if node == null or node.is_waypoint:
+		# Ordinary generated waypoints should not steal an individual lane snap.
+		# A promoted/forced waypoint is a real junction and must remain directly
+		# selectable in the high-priority center core.
+		if node == null or _is_generated_waypoint(node):
 			continue
 		if absf(node.position.y - reference_height) > JUNCTION_SNAP_HEIGHT_TOLERANCE:
 			continue
@@ -276,7 +344,10 @@ static func _find_snap_junction_region(
 			continue
 		if _is_generated_waypoint(node) or node.is_pass_through():
 			continue
-		if absf(node.position.y - raw.y) > JUNCTION_SNAP_HEIGHT_TOLERANCE:
+		# Cyan attachment is deliberately more forgiving vertically than a
+		# direct node snap: it represents a shallow 3D junction attachment volume,
+		# not the visible patch's exact elevation plane.
+		if absf(node.position.y - raw.y) > JUNCTION_ATTACHMENT_HEIGHT_TOLERANCE:
 			continue
 		var cumulative_width: float = _get_cumulative_junction_width(node, road_type)
 		var broad_reach: float = clampf(

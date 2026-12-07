@@ -632,9 +632,14 @@ static func _segment_is_in_junction_approach_chain(
 
 
 static func _is_absorbable_degree_two_waypoint(node: RoadNode) -> bool:
-	return node != null and node.is_waypoint and not node.forced_junction \
-		and node.segment_ends.size() == 2 and not node.is_entry and not node.is_exit \
-		and node.map_label.is_empty() and node.demand.is_empty()
+	if node == null or node.forced_junction or node.segment_ends.size() != 2:
+		return false
+	if node.is_entry or node.is_exit or not node.map_label.is_empty() or not node.demand.is_empty():
+		return false
+	# Generated interior nodes are normally marked as waypoints. A node created
+	# by splitting an existing road may instead be an ordinary, straight
+	# pass-through node; it is equally safe to absorb when a junction grows over it.
+	return node.is_waypoint or node.is_pass_through()
 
 
 static func _find_absorbable_waypoint_for_split_target(
@@ -675,11 +680,7 @@ static func _find_absorbable_waypoint_for_split_target(
 	var max_local_reach: float = maxf(new_width, existing_width) * 2.0 + 2.0
 	var max_longitudinal: float = JUNCTION_OVERLAP_LENGTH_FACTOR * maxf(new_width, existing_width)
 	for waypoint in [target_segment.start_node, target_segment.end_node]:
-		if waypoint == null or not waypoint.is_waypoint or waypoint.forced_junction:
-			continue
-		if waypoint.segment_ends.size() != 2 or waypoint.is_entry or waypoint.is_exit:
-			continue
-		if not waypoint.map_label.is_empty() or not waypoint.demand.is_empty():
+		if not _is_absorbable_degree_two_waypoint(waypoint):
 			continue
 		if not (waypoint == adjacent_segment.start_node or waypoint == adjacent_segment.end_node):
 			continue
@@ -726,14 +727,10 @@ static func is_absorbable_waypoint_for_junction(
 		return false
 	if junction_node.segment_ends.size() < 2:
 		return false
-	# Only generated degree-two waypoints are eligible. We intentionally do not
-	# require the waypoint to be geometrically straight: Move It shaping may be
-	# discarded when the validated merge is committed.
-	if not waypoint.is_waypoint or waypoint.forced_junction or waypoint.segment_ends.size() != 2:
-		return false
-	if waypoint.is_entry or waypoint.is_exit:
-		return false
-	if not waypoint.map_label.is_empty() or not waypoint.demand.is_empty():
+	# Generated degree-two waypoints are eligible even when deliberately shaped.
+	# A non-waypoint node is eligible only when its endpoint tangents identify it
+	# as a straight pass-through created by splitting/deleting a junction branch.
+	if not _is_absorbable_degree_two_waypoint(waypoint):
 		return false
 
 	var junction_approach: RoadSegment = null

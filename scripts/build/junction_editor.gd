@@ -154,6 +154,7 @@ func _on_left_click(shift: bool) -> void:
 	if node.is_pass_through():
 		if shift:
 			node.forced_junction = true
+			node.auto_promoted_to_junction = false
 			RoadGraph.graph_changed.emit()
 			_open(node)
 		return
