@@ -6,6 +6,112 @@ const GRADE_SEPARATION_CLEARANCE: float = 5.0
 const JUNCTION_OVERLAP_AREA_FACTOR: float = 8.0
 const JUNCTION_OVERLAP_LENGTH_FACTOR: float = 8.0
 
+static var last_placement_rejection_reason: String = ""
+
+const SPATIAL_INDEX_CELL_SIZE: float = 32.0
+static var _spatial_index_valid: bool = false
+static var _segment_spatial_grid: Dictionary = {}
+static var _lane_spatial_grid: Dictionary = {}
+static var _arc_spatial_grid: Dictionary = {}
+static var _node_spatial_grid: Dictionary = {}
+
+
+static func invalidate_spatial_index() -> void:
+	_spatial_index_valid = false
+	_segment_spatial_grid.clear()
+	_lane_spatial_grid.clear()
+	_arc_spatial_grid.clear()
+	_node_spatial_grid.clear()
+
+
+# Rebuilt once after LaneGraph has rebuilt its lanes/arcs. Cursor queries then
+# visit only items in nearby 32 m cells instead of scanning the complete graph.
+static func rebuild_spatial_index() -> void:
+	invalidate_spatial_index()
+	for segment in RoadGraph.segments:
+		if not is_instance_valid(segment) or segment.curve == null or segment.road_type == null:
+			continue
+		var half_width: float = segment.road_type.total_width() * 0.5
+		_insert_spatial_item(_segment_spatial_grid, segment, segment.get_cached_bounds_xz(half_width))
+	for lane in LaneGraph.lanes:
+		if lane == null or lane.curve == null or lane.segment == null or lane.segment.road_type == null:
+			continue
+		var lane_capture: float = lane.segment.road_type.lane_width
+		_insert_spatial_item(_lane_spatial_grid, lane, lane.bounds_xz.grow(lane_capture))
+	for arc in LaneGraph.arcs:
+		if arc == null or arc.curve == null or arc.from_lane == null or arc.from_lane.segment == null:
+			continue
+		var road_type: RoadType = arc.from_lane.segment.road_type
+		var arc_capture: float = road_type.lane_width * 1.0 if road_type != null else 1.5
+		_insert_spatial_item(_arc_spatial_grid, arc, arc.bounds_xz.grow(arc_capture))
+	for node in RoadGraph.nodes:
+		if node != null:
+			var point := Vector2(node.position.x, node.position.z)
+			_insert_spatial_item(_node_spatial_grid, node, Rect2(point, Vector2.ZERO))
+	_spatial_index_valid = true
+
+
+static func _ensure_spatial_index() -> void:
+	if not _spatial_index_valid:
+		rebuild_spatial_index()
+
+
+static func _insert_spatial_item(grid: Dictionary, item: Variant, bounds: Rect2) -> void:
+	var min_x: int = floori(bounds.position.x / SPATIAL_INDEX_CELL_SIZE)
+	var min_z: int = floori(bounds.position.y / SPATIAL_INDEX_CELL_SIZE)
+	var max_x: int = floori((bounds.position.x + bounds.size.x) / SPATIAL_INDEX_CELL_SIZE)
+	var max_z: int = floori((bounds.position.y + bounds.size.y) / SPATIAL_INDEX_CELL_SIZE)
+	for cell_x in range(min_x, max_x + 1):
+		for cell_z in range(min_z, max_z + 1):
+			var key := Vector2i(cell_x, cell_z)
+			if not grid.has(key):
+				grid[key] = []
+			grid[key].append(item)
+
+
+static func _query_spatial_grid(grid: Dictionary, bounds: Rect2) -> Array:
+	var result: Array = []
+	var seen: Dictionary = {}
+	var min_x: int = floori(bounds.position.x / SPATIAL_INDEX_CELL_SIZE)
+	var min_z: int = floori(bounds.position.y / SPATIAL_INDEX_CELL_SIZE)
+	var max_x: int = floori((bounds.position.x + bounds.size.x) / SPATIAL_INDEX_CELL_SIZE)
+	var max_z: int = floori((bounds.position.y + bounds.size.y) / SPATIAL_INDEX_CELL_SIZE)
+	for cell_x in range(min_x, max_x + 1):
+		for cell_z in range(min_z, max_z + 1):
+			var key := Vector2i(cell_x, cell_z)
+			if not grid.has(key):
+				continue
+			for item in grid[key]:
+				if not is_instance_valid(item):
+					continue
+				var instance_id: int = item.get_instance_id()
+				if seen.has(instance_id):
+					continue
+				seen[instance_id] = true
+				result.append(item)
+	return result
+
+
+static func query_segments_in_bounds(bounds: Rect2) -> Array:
+	_ensure_spatial_index()
+	return _query_spatial_grid(_segment_spatial_grid, bounds)
+
+
+static func query_lanes_near_point(point: Vector2, radius: float = 0.0) -> Array:
+	_ensure_spatial_index()
+	return _query_spatial_grid(_lane_spatial_grid, Rect2(point, Vector2.ZERO).grow(maxf(0.0, radius)))
+
+
+static func query_arcs_near_point(point: Vector2, radius: float = 0.0) -> Array:
+	_ensure_spatial_index()
+	return _query_spatial_grid(_arc_spatial_grid, Rect2(point, Vector2.ZERO).grow(maxf(0.0, radius)))
+
+
+static func query_nodes_in_bounds(bounds: Rect2) -> Array:
+	_ensure_spatial_index()
+	return _query_spatial_grid(_node_spatial_grid, bounds)
+
+
 static func find_crossings(start: Vector3, end: Vector3) -> Array:
 	var result: Array = []
 	var a_start := Vector2(start.x, start.z)
@@ -42,28 +148,33 @@ static func find_crossings(start: Vector3, end: Vector3) -> Array:
 static func find_segment_under_point(pos: Vector3) -> Variant:
 	var best_dist := INF
 	var best: Variant = null
-	for seg in RoadGraph.segments:
-		if seg.start_node == null or seg.end_node == null or seg.road_type == null: continue
-		var res := _get_closest_point_on_curve(pos, seg.curve, seg.curve.get_baked_length())
-		var flat_dist: float = res["dist"]
-		var closest_point: Vector3 = res["point"]
-		if absf(closest_point.y - pos.y) > 1.5: continue
-		var half_w: float = seg.road_type.total_width() * 0.5
-		# Segment snapping is a centerline target, not a blanket capture over
-		# the full width of a wide road. Individual lane snapping is evaluated
-		# first and remains available across each lane's own capture corridor.
+	for seg in query_segments_in_bounds(Rect2(Vector2(pos.x, pos.z), Vector2.ZERO).grow(5.0)):
+		if seg.start_node == null or seg.end_node == null or seg.road_type == null or seg.curve == null: continue
 		var centerline_snap_radius: float = minf(
-			half_w, maxf(0.75, seg.road_type.lane_width * 0.55))
-
+			seg.road_type.total_width() * 0.5, maxf(2.25, seg.road_type.lane_width * 1.35))
+		if not seg.get_cached_bounds_xz(centerline_snap_radius).has_point(Vector2(pos.x, pos.z)):
+			continue
+		# Find the closest XZ point first, then apply the height tolerance. A 3D
+		# closest-offset query can choose the wrong road when two grade-separated
+		# curves overlap in plan view.
+		var closest: Dictionary = _get_closest_point_on_curve(pos, seg.curve, seg.curve.get_baked_length())
+		var bake_dist: float = float(closest["bake"])
+		var closest_point: Vector3 = closest["point"]
+		var flat_dist: float = float(closest["dist"])
+		if absf(closest_point.y - pos.y) > 1.5: continue
+		# This target captures the road centreline rather than the full road
+		# footprint. Its radius is slightly stronger than a lane's tie region;
+		# SnapResolver still prefers a lane when the cursor is meaningfully closer
+		# to that lane's own centreline.
 		if flat_dist <= centerline_snap_radius and flat_dist < best_dist:
 			best_dist = flat_dist
-			best = { "segment": seg, "point": res["point"], "bake_dist": res["bake"] }
+			best = { "segment": seg, "point": closest_point, "bake_dist": bake_dist, "dist": flat_dist }
 	return best
 
 static func find_nearest_segment(pos: Vector3, radius: float) -> Variant:
 	var best: Variant = null
 	var best_dist := radius
-	for seg in RoadGraph.segments:
+	for seg in query_segments_in_bounds(Rect2(Vector2(pos.x, pos.z), Vector2.ZERO).grow(radius + 1.0)):
 		if seg.start_node == null or seg.end_node == null or seg.road_type == null: continue
 		var res := _get_closest_point_on_curve(pos, seg.curve, seg.curve.get_baked_length())
 		var d: float = res["dist"]
@@ -77,19 +188,52 @@ static func find_nearest_segment(pos: Vector3, radius: float) -> Variant:
 static func find_lane_under_point(pos: Vector3) -> Variant:
 	var best_dist := INF
 	var best: Variant = null
-	for lane in LaneGraph.lanes:
-		if lane.length < 0.1:
+	for lane in query_lanes_near_point(Vector2(pos.x, pos.z)):
+		if lane.length < 0.1 or lane.curve == null or lane.segment == null or lane.segment.road_type == null:
 			continue
-		var res := _get_closest_point_on_curve(pos, lane.curve, lane.length)
-		var dist: float = res["dist"]
-		var closest_point: Vector3 = res["point"]
+		# Lane curves are rebuilt only when the graph changes. Their cached AABBs
+		# reject almost every distant lane before invoking Curve3D's closest query.
+		var lane_capture: float = lane.segment.road_type.lane_width * 1.0
+		if not lane.bounds_xz.grow(lane_capture).has_point(Vector2(pos.x, pos.z)):
+			continue
+		var closest: Dictionary = _get_closest_point_on_curve(pos, lane.curve, lane.length)
+		var bake_dist: float = float(closest["bake"])
+		var closest_point: Vector3 = closest["point"]
+		var dist: float = float(closest["dist"])
 		if absf(closest_point.y - pos.y) > 1.5: continue
-		# Keep the full half-lane-width capture corridor. Nearby generated
-		# waypoints no longer trim lane curves or suppress lane targets.
-		var lane_capture: float = lane.segment.road_type.lane_width * 0.60
+		# No waypoint or endpoint dead-zone is applied: lane curves are eligible
+		# right up to their actual baked endpoints. The finite lateral capture
+		# radius only controls how close the cursor must be to a lane centreline.
 		if dist <= lane_capture and dist < best_dist:
 			best_dist = dist
-			best = { "lane": lane, "segment": lane.segment, "point": res["point"] }
+			best = { "lane": lane, "segment": lane.segment, "point": closest_point,
+				"bake_dist": bake_dist, "dist": dist }
+	return best
+
+
+static func find_junction_lane_under_point(pos: Vector3) -> Variant:
+	var best_distance: float = INF
+	var best: Variant = null
+	for arc in query_arcs_near_point(Vector2(pos.x, pos.z)):
+		if arc == null or arc.curve == null or arc.length < 0.1:
+			continue
+		if arc.node == null or arc.from_lane == null or arc.from_lane.segment == null:
+			continue
+		# Disabled arcs are still real candidate lane-connection centerlines (they
+		# are shown dashed in the lane overlay), so they remain valid snap targets.
+		var road_type: RoadType = arc.from_lane.segment.road_type
+		var capture: float = road_type.lane_width * 1.0 if road_type != null else 1.5
+		if not arc.bounds_xz.grow(capture).has_point(Vector2(pos.x, pos.z)):
+			continue
+		var closest: Dictionary = _get_closest_point_on_curve(pos, arc.curve, arc.length)
+		var bake_dist: float = float(closest["bake"])
+		var closest_point: Vector3 = closest["point"]
+		if absf(closest_point.y - pos.y) > 1.5:
+			continue
+		var distance: float = float(closest["dist"])
+		if distance <= capture and distance < best_distance:
+			best_distance = distance
+			best = {"arc": arc, "point": closest_point, "dist": distance, "bake_dist": bake_dist}
 	return best
 
 static func is_placement_valid(
@@ -99,24 +243,37 @@ static func is_placement_valid(
 		target_segments: Array,
 		connection_targets: Array,
 		new_road_type: RoadType = null) -> bool:
-	if start.distance_to(end) < 0.5 or new_curve == null:
+	last_placement_rejection_reason = ""
+	if start.distance_to(end) < 0.5:
+		last_placement_rejection_reason = "road is shorter than 0.5 m"
+		return false
+	if new_curve == null:
+		last_placement_rejection_reason = "candidate curve is missing"
 		return false
 
 	# Preserve the project's existing maximum-grade rule.
 	var dist_xz := Vector2(end.x - start.x, end.z - start.z).length()
 	var dy := absf(end.y - start.y)
 	if dist_xz > 0.1 and dy / dist_xz > 0.25:
+		last_placement_rejection_reason = "grade exceeds 25%"
 		return false
 
 	var new_footprint: PackedVector2Array = _curve_footprint(new_curve, new_half_width)
 	if new_footprint.size() < 4:
+		last_placement_rejection_reason = "candidate road footprint could not be generated"
 		return false
+	var new_curve_bounds: Rect2 = _curve_bounds_xz(new_curve, new_half_width)
 
-	for seg in RoadGraph.segments:
+	for seg in query_segments_in_bounds(new_curve_bounds):
 		if seg == null or seg.curve == null or seg.road_type == null:
 			continue
 		var existing_half_width: float = seg.road_type.total_width() * 0.5
-		var existing_footprint: PackedVector2Array = _curve_footprint(seg.curve, existing_half_width)
+		# Cheap baked-point bounds reject distant segments before allocating a
+		# sampled footprint polygon or invoking Geometry2D intersection tests.
+		var existing_bounds: Rect2 = seg.get_cached_bounds_xz(existing_half_width)
+		if not new_curve_bounds.intersects(existing_bounds, true):
+			continue
+		var existing_footprint: PackedVector2Array = seg.get_cached_footprint_xz()
 		if existing_footprint.size() < 4 or not _footprints_bounds_overlap(new_footprint, existing_footprint):
 			continue
 
@@ -146,6 +303,7 @@ static func is_placement_valid(
 				target_allows_overlap = false
 				break
 		if not target_allows_overlap:
+			last_placement_rejection_reason = "same-level overlap with segment UID %d (area %.2f m²) is not covered by the selected snap target" % [seg.uid, total_overlap_area]
 			return false
 	return true
 
@@ -160,8 +318,11 @@ static func segments_overlap_forbidden(seg_a: RoadSegment, seg_b: RoadSegment) -
 
 	var half_a: float = seg_a.road_type.total_width() * 0.5
 	var half_b: float = seg_b.road_type.total_width() * 0.5
-	var poly_a: PackedVector2Array = _curve_footprint(seg_a.curve, half_a)
-	var poly_b: PackedVector2Array = _curve_footprint(seg_b.curve, half_b)
+	if not seg_a.get_cached_bounds_xz(half_a).intersects(
+			seg_b.get_cached_bounds_xz(half_b), true):
+		return false
+	var poly_a: PackedVector2Array = seg_a.get_cached_footprint_xz()
+	var poly_b: PackedVector2Array = seg_b.get_cached_footprint_xz()
 	if poly_a.size() < 4 or poly_b.size() < 4:
 		return false
 	if not _footprints_bounds_overlap(poly_a, poly_b):
@@ -232,6 +393,24 @@ static func _curve_footprint(curve: Curve3D, half_width: float, sample_step: flo
 	for i in range(right.size() - 1, -1, -1):
 		polygon.append(right[i])
 	return polygon
+
+
+static func _curve_bounds_xz(curve: Curve3D, padding: float = 0.0) -> Rect2:
+	if curve == null:
+		return Rect2()
+	var baked_points: PackedVector3Array = curve.get_baked_points()
+	if baked_points.is_empty():
+		return Rect2()
+	var min_x: float = baked_points[0].x
+	var max_x: float = baked_points[0].x
+	var min_z: float = baked_points[0].z
+	var max_z: float = baked_points[0].z
+	for point in baked_points:
+		min_x = minf(min_x, point.x)
+		max_x = maxf(max_x, point.x)
+		min_z = minf(min_z, point.z)
+		max_z = maxf(max_z, point.z)
+	return Rect2(Vector2(min_x, min_z), Vector2(max_x - min_x, max_z - min_z)).grow(maxf(0.0, padding))
 
 
 static func _footprints_bounds_overlap(a: PackedVector2Array, b: PackedVector2Array) -> bool:
@@ -311,15 +490,17 @@ static func _overlap_allowed_by_explicit_target(
 		var kind: String = str(target.get("kind", "free"))
 		var point: Vector3 = target.get("point", Vector3.ZERO)
 
-		if kind in ["node", "junction"]:
+		if kind in ["node", "junction", "junction_lane"]:
 			var node_value: Variant = target.get("node")
 			if node_value is RoadNode:
 				var node: RoadNode = node_value
 				var new_is_start: bool = bool(target.get("is_start", false))
-				if _node_has_segment(node, existing_segment):
-					# Both roads are members of the same logical junction. Their
-					# overlap may be substantial or nearly parallel; the overall
-					# junction-growth budget is enforced by SnapResolver instead.
+				if _node_has_segment(node, existing_segment) or _segment_is_in_junction_approach_chain(
+						node, existing_segment, overlap, new_road_type):
+					# Both roads are members of the same logical junction or its
+					# immediate generated-waypoint approach chain. Their local overlap
+					# may be substantial or nearly parallel; unrelated roads remain
+					# subject to normal collision validation.
 					return true
 				var waypoint: RoadNode = _find_absorbable_waypoint_for_segment(
 						node, existing_segment, new_curve, new_road_type, new_is_start)
@@ -356,6 +537,104 @@ static func _overlap_allowed_by_explicit_target(
 				if waypoint != null:
 					return true
 	return false
+
+
+static func _segment_is_in_junction_approach_chain(
+		junction_node: RoadNode, target_segment: RoadSegment,
+		overlap: PackedVector2Array, incoming_road_type: RoadType) -> bool:
+	if junction_node == null or target_segment == null or overlap.size() < 3:
+		return false
+	if incoming_road_type == null:
+		return false
+	var cumulative_width: float = incoming_road_type.total_width()
+	for connection in junction_node.segment_ends:
+		var entry: Dictionary = connection
+		var segment_value: Variant = entry.get("segment")
+		if not is_instance_valid(segment_value):
+			continue
+		var segment: RoadSegment = segment_value
+		if segment.road_type != null:
+			cumulative_width += segment.road_type.total_width()
+	var max_reach: float = clampf(cumulative_width * 2.5, 12.0, 80.0)
+	var overlap_center := Vector2.ZERO
+	for point in overlap:
+		overlap_center += point
+	overlap_center /= float(overlap.size())
+
+	var queue: Array[Dictionary] = []
+	for connection in junction_node.segment_ends:
+		var entry: Dictionary = connection
+		var segment_value: Variant = entry.get("segment")
+		if not is_instance_valid(segment_value):
+			continue
+		var segment: RoadSegment = segment_value
+		var from_start: bool = bool(entry.get("is_start", false))
+		if segment == target_segment:
+			return true
+		if segment.curve == null or segment.road_type == null:
+			continue
+		var next_node: RoadNode = segment.end_node if from_start else segment.start_node
+		if next_node != null and _is_absorbable_degree_two_waypoint(next_node):
+			queue.append({"segment": segment, "from_start": from_start, "distance_before": 0.0})
+
+	var visited: Dictionary = {}
+	var safety: int = 0
+	while not queue.is_empty() and safety < 64:
+		safety += 1
+		var item: Dictionary = queue.pop_front()
+		var current_value: Variant = item["segment"]
+		if not is_instance_valid(current_value):
+			continue
+		var current: RoadSegment = current_value
+		var current_key: int = current.get_instance_id()
+		if visited.has(current_key):
+			continue
+		visited[current_key] = true
+		if current.curve == null or current.road_type == null:
+			continue
+		var from_start: bool = bool(item["from_start"])
+		var distance_before: float = float(item["distance_before"])
+		var current_length: float = current.curve.get_baked_length()
+		if current_length < 0.1:
+			continue
+		var junction_end: RoadNode = current.end_node if from_start else current.start_node
+		if junction_end != null and _is_absorbable_degree_two_waypoint(junction_end):
+			var endpoint: RoadNode = current.start_node if from_start else current.end_node
+			if not _road_profiles_match_for_absorption(current.road_type, incoming_road_type):
+				continue
+			if current == target_segment:
+				return true
+			for adjacent_entry in junction_end.segment_ends:
+				var adjacent_data: Dictionary = adjacent_entry
+				var adjacent_value: Variant = adjacent_data.get("segment")
+				if not is_instance_valid(adjacent_value) or adjacent_value == current:
+					continue
+				var adjacent: RoadSegment = adjacent_value
+				if adjacent.curve == null or adjacent.road_type == null:
+					continue
+				if not _road_profiles_match_for_absorption(current.road_type, adjacent.road_type):
+					continue
+				if adjacent == target_segment:
+					var adjacent_length: float = adjacent.curve.get_baked_length()
+					var hit: Dictionary = _get_closest_point_on_curve(
+						Vector3(overlap_center.x, 0.0, overlap_center.y),
+						adjacent.curve,
+						adjacent_length
+					)
+					var local_distance: float = float(hit["bake"]) if bool(adjacent_data.get("is_start", false)) else adjacent_length - float(hit["bake"])
+					return distance_before + current_length + local_distance <= max_reach + incoming_road_type.total_width()
+				queue.append({
+					"segment": adjacent,
+					"from_start": bool(adjacent_data.get("is_start", false)),
+					"distance_before": distance_before + current_length,
+				})
+	return false
+
+
+static func _is_absorbable_degree_two_waypoint(node: RoadNode) -> bool:
+	return node != null and node.is_waypoint and not node.forced_junction \
+		and node.segment_ends.size() == 2 and not node.is_entry and not node.is_exit \
+		and node.map_label.is_empty() and node.demand.is_empty()
 
 
 static func _find_absorbable_waypoint_for_split_target(
@@ -656,6 +935,7 @@ static func is_absorbed_segment_candidate_valid(
 		return false
 
 	var candidate_half_width: float = road_type.total_width() * 0.5
+	var candidate_bounds: Rect2 = _curve_bounds_xz(candidate_curve, candidate_half_width)
 	var candidate_footprint: PackedVector2Array = _curve_footprint(candidate_curve, candidate_half_width)
 	if candidate_footprint.size() < 4:
 		return false
@@ -665,7 +945,9 @@ static func is_absorbed_segment_candidate_valid(
 		if existing.curve == null or existing.road_type == null:
 			continue
 		var existing_half_width: float = existing.road_type.total_width() * 0.5
-		var existing_footprint: PackedVector2Array = _curve_footprint(existing.curve, existing_half_width)
+		if not candidate_bounds.intersects(existing.get_cached_bounds_xz(existing_half_width), true):
+			continue
+		var existing_footprint: PackedVector2Array = existing.get_cached_footprint_xz()
 		if existing_footprint.size() < 4 or not _footprints_bounds_overlap(candidate_footprint, existing_footprint):
 			continue
 		var overlaps: Array[PackedVector2Array] = Geometry2D.intersect_polygons(candidate_footprint, existing_footprint)
@@ -757,7 +1039,12 @@ static func _get_closest_point_on_curve(p: Vector3, curve: Curve3D, length: floa
 		else: lo = m1
 	var final_t := (lo + hi) * 0.5
 	var final_p := curve.sample_baked(final_t * length)
-	return { "point": final_p, "dist": sqrt(best_d2), "bake": final_t * length }
+	# Return the distance for the refined closest point, not the coarse-grid
+	# sample retained in best_d2. SnapResolver compares lane/segment/arc distances
+	# to decide which target wins, so the coarse value can select the wrong target
+	# near adjacent lane centerlines or junction connectors.
+	var final_distance_squared := Vector2(final_p.x - p.x, final_p.z - p.z).length_squared()
+	return { "point": final_p, "dist": sqrt(final_distance_squared), "bake": final_t * length }
 
 static func _seg_seg_min_dist_2d(a0: Vector2, a1: Vector2, b0: Vector2, b1: Vector2) -> float:
 	if _seg_intersect_2d(a0, a1, b0, b1) != null:

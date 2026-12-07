@@ -14,6 +14,15 @@ var segment_ends: Array = []
 var forced_junction: bool = false
 var pillar_instance: MeshInstance3D = null
 
+# Derived junction geometry is cached per logical node. The signatures are
+# recomputed from physical ports/tangents, so Move It edits invalidate the cache
+# without requiring a global cache manager or stale graph-wide revision counter.
+var _junction_boundary_cache_signature: String = ""
+var _junction_boundary_cache: Dictionary = {}
+var _junction_footprint_cache_signature: String = ""
+var _junction_footprint_cache: Array[Vector3] = []
+var _junction_footprint_xz_cache: PackedVector2Array = PackedVector2Array()
+
 
 func _init(p_position: Vector3, p_id: int) -> void:
 	position = p_position

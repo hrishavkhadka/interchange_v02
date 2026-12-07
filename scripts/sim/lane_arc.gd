@@ -6,6 +6,7 @@ var to_lane: Lane
 var node: RoadNode
 var curve: Curve3D
 var length: float
+var bounds_xz: Rect2 = Rect2()
 var conflicting_arcs: Array = []
 var primary = null
 var enabled: bool = true

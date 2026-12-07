@@ -1,8 +1,14 @@
 class_name LaneArcBuilder
 extends RefCounted
 
-static func build(node: RoadNode, all_lanes: Array, debug: bool = false) -> Array:
-	var ex: Dictionary = extract(node, all_lanes)
+static func build(
+		node: RoadNode, all_lanes: Array, debug: bool = false,
+		lanes_by_segment: Dictionary = {}) -> Array:
+	# LaneGraph supplies a one-pass segment index. This avoids scanning every
+	# lane once for every connected segment at every junction (O(nodes * lanes)).
+	if lanes_by_segment.is_empty():
+		lanes_by_segment = _index_lanes_by_segment(all_lanes)
+	var ex: Dictionary = extract(node, all_lanes, lanes_by_segment)
 	var entries: Array = ex["entries"]
 	var exits: Array = ex["exits"]
 	var entry_lane_map: Array = ex["entry_lane_map"]
@@ -65,7 +71,24 @@ static func _pair_key(a: Lane, b: Lane) -> String:
 		b.segment.get_instance_id(), b.lane_index,
 	]
 
-static func extract(node: RoadNode, all_lanes: Array) -> Dictionary:
+static func _index_lanes_by_segment(all_lanes: Array) -> Dictionary:
+	var indexed: Dictionary = {}
+	for lane_value in all_lanes:
+		if not is_instance_valid(lane_value):
+			continue
+		var lane: Lane = lane_value
+		if lane.segment == null:
+			continue
+		var key: int = lane.segment.get_instance_id()
+		if not indexed.has(key):
+			indexed[key] = []
+		indexed[key].append(lane)
+	return indexed
+
+
+static func extract(
+		node: RoadNode, all_lanes: Array,
+		lanes_by_segment: Dictionary = {}) -> Dictionary:
 	var entries: Array = []
 	var exits: Array = []
 	var entry_lane_map: Array = []
@@ -97,10 +120,16 @@ static func extract(node: RoadNode, all_lanes: Array) -> Dictionary:
 
 		var f_lanes: Array = []
 		var b_lanes: Array = []
-		for lane_v in all_lanes:
-			var lane: Lane = lane_v
-			if lane.segment != seg:
-				continue
+		var segment_lanes: Array = lanes_by_segment.get(seg.get_instance_id(), [])
+		# Keep a compatibility fallback for direct callers that pass an empty or
+		# incomplete index. The normal LaneGraph path always supplies this index.
+		if segment_lanes.is_empty() and not all_lanes.is_empty():
+			for lane_value in all_lanes:
+				var lane: Lane = lane_value
+				if lane.segment == seg:
+					segment_lanes.append(lane)
+		for lane_value in segment_lanes:
+			var lane: Lane = lane_value
 			if lane.direction == "F":
 				f_lanes.append(lane)
 			else:

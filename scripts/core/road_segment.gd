@@ -15,13 +15,96 @@ var _hovered: bool = false
 
 var _pillar_root: Node3D
 
+# Spatial data used by cursor snapping and placement validation is expensive to
+# rebuild from baked curves every frame. Geometry edits go through setup() or
+# rebuild_mesh(), which invalidates this cache; curve identity and road width
+# are also checked cheaply in case the resource itself is replaced.
+var _spatial_cache_dirty: bool = true
+var _spatial_cache_curve_id: int = 0
+var _spatial_cache_width: float = -1.0
+var _spatial_cache_bounds_xz: Rect2 = Rect2()
+var _spatial_cache_footprint_xz: PackedVector2Array = PackedVector2Array()
+
 func setup(rt: RoadType, c: Curve3D) -> void:
 	road_type = rt
 	curve = c
+	_invalidate_spatial_cache()
 	_do_rebuild()
 
 func rebuild_mesh() -> void:
+	_invalidate_spatial_cache()
 	_do_rebuild()
+
+
+func get_cached_bounds_xz(padding: float = 0.0) -> Rect2:
+	_ensure_spatial_cache()
+	return _spatial_cache_bounds_xz.grow(maxf(0.0, padding))
+
+
+func get_cached_footprint_xz() -> PackedVector2Array:
+	_ensure_spatial_cache()
+	return _spatial_cache_footprint_xz.duplicate()
+
+
+func _invalidate_spatial_cache() -> void:
+	_spatial_cache_dirty = true
+
+
+func _ensure_spatial_cache() -> void:
+	var current_curve_id: int = curve.get_instance_id() if curve != null else 0
+	var current_width: float = road_type.total_width() if road_type != null else -1.0
+	if not _spatial_cache_dirty and current_curve_id == _spatial_cache_curve_id \
+			and is_equal_approx(current_width, _spatial_cache_width):
+		return
+	_spatial_cache_dirty = false
+	_spatial_cache_curve_id = current_curve_id
+	_spatial_cache_width = current_width
+	_spatial_cache_bounds_xz = Rect2()
+	_spatial_cache_footprint_xz = PackedVector2Array()
+	if curve == null or road_type == null or curve.point_count < 2:
+		return
+
+	var baked_points: PackedVector3Array = curve.get_baked_points()
+	if baked_points.is_empty():
+		return
+	var min_x: float = baked_points[0].x
+	var max_x: float = baked_points[0].x
+	var min_z: float = baked_points[0].z
+	var max_z: float = baked_points[0].z
+	for point in baked_points:
+		min_x = minf(min_x, point.x)
+		max_x = maxf(max_x, point.x)
+		min_z = minf(min_z, point.z)
+		max_z = maxf(max_z, point.z)
+	_spatial_cache_bounds_xz = Rect2(Vector2(min_x, min_z), Vector2(max_x - min_x, max_z - min_z))
+
+	var length: float = curve.get_baked_length()
+	if length < 0.1:
+		return
+	var half_width: float = road_type.total_width() * 0.5
+	var steps: int = maxi(2, int(ceil(length / 2.0)))
+	var left: Array[Vector2] = []
+	var right: Array[Vector2] = []
+	for i in range(steps + 1):
+		var distance: float = length * float(i) / float(steps)
+		var before: Vector3 = curve.sample_baked(maxf(0.0, distance - 0.25))
+		var after: Vector3 = curve.sample_baked(minf(length, distance + 0.25))
+		var tangent := Vector2(after.x - before.x, after.z - before.z)
+		if tangent.length_squared() < 0.000001:
+			continue
+		tangent = tangent.normalized()
+		var normal := Vector2(-tangent.y, tangent.x)
+		var center_point: Vector3 = curve.sample_baked(distance)
+		var center := Vector2(center_point.x, center_point.z)
+		left.append(center + normal * half_width)
+		right.append(center - normal * half_width)
+	if left.size() < 2 or right.size() < 2:
+		return
+	for point in left:
+		_spatial_cache_footprint_xz.append(point)
+	for i in range(right.size() - 1, -1, -1):
+		_spatial_cache_footprint_xz.append(right[i])
+
 
 func length() -> float:
 	if curve == null:
@@ -146,6 +229,7 @@ func is_hovered() -> bool:
 func reverse() -> void:
 	if curve == null:
 		return
+	_invalidate_spatial_cache()
 	var old_start := start_node
 	var old_end := end_node
 	var L: float = curve.get_baked_length()
@@ -172,6 +256,7 @@ func reverse() -> void:
 	_do_rebuild()
 
 func _do_rebuild() -> void:
+	_invalidate_spatial_cache()
 	_ensure_mesh_instance()
 	if road_type == null or curve == null:
 		return

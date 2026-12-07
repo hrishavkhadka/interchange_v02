@@ -16,6 +16,7 @@ func _ready() -> void:
 	ArcOverrides.overrides_changed.connect(_rebuild)
 
 func _rebuild() -> void:
+	RoadOps.invalidate_spatial_index()
 	ArcOverrides.refresh_indices()
 	lanes.clear()
 	arcs.clear()
@@ -44,6 +45,7 @@ func _rebuild() -> void:
 	_build_adjacency()
 	_build_lane_conflicts()
 	_build_arc_conflicts()
+	RoadOps.rebuild_spatial_index()
 
 	lanes_changed.emit()
 
@@ -52,11 +54,10 @@ func _compute_port_trims() -> Dictionary:
 	for node in RoadGraph.nodes:
 		if node == null or node.segment_ends.size() < 2 or node.is_pass_through():
 			continue
-		# Generated waypoints are intermediate geometry, not junction boundaries.
-		# Keeping lanes untrimmed here makes individual lane snapping available
-		# continuously through the waypoint.
-		if node.is_waypoint and not node.forced_junction:
-			continue
+		# Compute all port depths from one shared set of lane tangent records. The
+		# previous per-port call rebuilt every lane curve repeatedly for the same
+		# junction, multiplying rebuild cost as road count increased.
+		var port_data: Dictionary = JunctionBoundaryCalculator.get_all_port_data(node)
 		for entry in node.segment_ends:
 			var connection: Dictionary = entry
 			var segment_value: Variant = connection.get("segment")
@@ -64,8 +65,9 @@ func _compute_port_trims() -> Dictionary:
 				continue
 			var segment: RoadSegment = segment_value
 			var is_start: bool = bool(connection.get("is_start", false))
-			var data: Dictionary = JunctionBoundaryCalculator.get_port_data(node, segment, is_start)
-			trims[_port_trim_key(segment, is_start)] = float(data.get("depth", 0.0))
+			var key: String = _port_trim_key(segment, is_start)
+			var data: Dictionary = port_data.get(key, {})
+			trims[key] = float(data.get("depth", 0.0))
 	return trims
 
 static func _port_trim_key(segment: RoadSegment, is_start: bool) -> String:
@@ -101,6 +103,7 @@ func _make_lane(seg: RoadSegment, lane_index: int, direction: String, start_trim
 	lane.direction = direction
 	lane.curve = curve
 	lane.length = curve.get_baked_length()
+	lane.bounds_xz = RoadOps._curve_bounds_xz(curve)
 	if direction == "F":
 		lane.from_node = seg.start_node
 		lane.to_node = seg.end_node
@@ -115,10 +118,22 @@ func _build_arcs() -> void:
 		lane.next_arcs.clear()
 		lane.prev_arcs.clear()
 
+	# Build this once per graph rebuild. LaneArcBuilder can then retrieve only
+	# the lanes belonging to each connected segment instead of rescanning the
+	# complete lane array for every approach at every junction.
+	var lanes_by_segment: Dictionary = {}
+	for lane in lanes:
+		if lane.segment == null:
+			continue
+		var segment_key: int = lane.segment.get_instance_id()
+		if not lanes_by_segment.has(segment_key):
+			lanes_by_segment[segment_key] = []
+		lanes_by_segment[segment_key].append(lane)
+
 	for node in RoadGraph.nodes:
 		if node.segment_ends.size() < 2:
 			continue
-		var pairs: Array = LaneArcBuilder.build(node, lanes, debug_lane_arcs)
+		var pairs: Array = LaneArcBuilder.build(node, lanes, debug_lane_arcs, lanes_by_segment)
 		for p_v in pairs:
 			var p: Dictionary = p_v
 			var from_lane: Lane = p["from_lane"]
@@ -132,6 +147,7 @@ func _build_arcs() -> void:
 			if curve == null:
 				continue
 			var arc := LaneArc.make(from_lane, to_lane, node, curve)
+			arc.bounds_xz = RoadOps._curve_bounds_xz(curve)
 
 			var enabled: bool = default_enabled
 			var override: int = ArcOverrides.get_override(node, from_lane, to_lane)
@@ -268,6 +284,8 @@ func _lanes_conflict(a: Lane, b: Lane) -> bool:
 			var arc_b: LaneArc = b.next_arcs[db]
 			if not arc_b.enabled:
 				continue
+			if not arc_a.bounds_xz.grow(CONFLICT_DIST).intersects(arc_b.bounds_xz, true):
+				continue
 			if _arc_curves_conflict(arc_a.curve, arc_b.curve):
 				return true
 	return false
@@ -289,6 +307,8 @@ func _build_arc_conflicts() -> void:
 				if not a.enabled or not b.enabled:
 					continue
 				if a.from_lane == b.from_lane:
+					continue
+				if not a.bounds_xz.grow(CONFLICT_DIST).intersects(b.bounds_xz, true):
 					continue
 				if _arc_curves_conflict(a.curve, b.curve):
 					a.conflicting_arcs.append(b)

@@ -8,6 +8,7 @@ extends RefCounted
 # never from the logical junction center.
 const OUTWARD_MARGIN: float = 2.0
 const MIN_BOUNDARY_DEPTH: float = 0.0
+const MIN_BOUNDARY_HALF_WIDTH_FACTOR: float = 0.5
 const MAX_SEGMENT_TRIM_RATIO: float = 0.40
 const PARALLEL_EPSILON: float = 0.015
 const MAX_TANGENT_INTERSECTION_REACH: float = 120.0
@@ -31,6 +32,11 @@ static func get_port_data(
 		return _fallback_data(segment, 0.0)
 	if node.is_pass_through() and extra_curve == null:
 		return _fallback_data(segment, 0.0)
+	if extra_curve == null:
+		var cached_ports: Dictionary = get_all_port_data(node)
+		var cached_key: String = _port_key(segment, is_start)
+		if cached_ports.has(cached_key):
+			return cached_ports[cached_key]
 
 	var records: Array[Dictionary] = _collect_outer_lane_records(node)
 	if extra_curve != null and extra_road_type != null:
@@ -38,6 +44,75 @@ static func get_port_data(
 	return _calculate_target_port_data(
 		records, _port_key(segment, is_start), segment.curve.get_baked_length(),
 		segment.road_type.total_width())
+
+
+# Batch API for LaneGraph: collect the expensive lane tangent records once per
+# junction, then derive every connected port's trim from the shared records.
+static func get_all_port_data(node: RoadNode) -> Dictionary:
+	if node == null:
+		return {}
+	var signature: String = _node_geometry_signature(node)
+	if node._junction_boundary_cache_signature == signature:
+		return node._junction_boundary_cache
+
+	var result: Dictionary = {}
+	if node.segment_ends.size() < 2:
+		for entry in node.segment_ends:
+			var connection: Dictionary = entry
+			var segment_value: Variant = connection.get("segment")
+			if not is_instance_valid(segment_value):
+				continue
+			var segment: RoadSegment = segment_value
+			result[_port_key(segment, bool(connection.get("is_start", false)))] = _fallback_data(segment, 0.0)
+	elif (node.is_waypoint and not node.forced_junction) or node.is_pass_through():
+		for entry in node.segment_ends:
+			var connection: Dictionary = entry
+			var segment_value: Variant = connection.get("segment")
+			if not is_instance_valid(segment_value):
+				continue
+			var segment: RoadSegment = segment_value
+			result[_port_key(segment, bool(connection.get("is_start", false)))] = _fallback_data(segment, 0.0)
+	else:
+		var records: Array[Dictionary] = _collect_outer_lane_records(node)
+		for entry in node.segment_ends:
+			var connection: Dictionary = entry
+			var segment_value: Variant = connection.get("segment")
+			if not is_instance_valid(segment_value):
+				continue
+			var segment: RoadSegment = segment_value
+			if segment.curve == null or segment.road_type == null:
+				continue
+			var is_start: bool = bool(connection.get("is_start", false))
+			result[_port_key(segment, is_start)] = _calculate_target_port_data(
+				records, _port_key(segment, is_start),
+				segment.curve.get_baked_length(), segment.road_type.total_width())
+
+	node._junction_boundary_cache_signature = signature
+	node._junction_boundary_cache = result
+	return node._junction_boundary_cache
+
+
+static func _node_geometry_signature(node: RoadNode) -> String:
+	var parts: Array[String] = []
+	for entry in node.segment_ends:
+		var connection: Dictionary = entry
+		var segment_value: Variant = connection.get("segment")
+		if not is_instance_valid(segment_value):
+			continue
+		var segment: RoadSegment = segment_value
+		if segment.curve == null or segment.road_type == null:
+			continue
+		var is_start: bool = bool(connection.get("is_start", false))
+		var port: Vector3 = segment.get_endpoint_position(is_start)
+		var tangent: Vector3 = segment.get_endpoint_outward_tangent(is_start)
+		var road_type: RoadType = segment.road_type
+		parts.append("%d:%s:%.3f,%.3f,%.3f:%.3f,%.3f:%s:%.3f:%.3f" % [
+			segment.get_instance_id(), "S" if is_start else "E",
+			port.x, port.y, port.z, tangent.x, tangent.z,
+			road_type.lane_layout_string, road_type.total_width(), road_type.lane_width,
+		])
+	parts.sort()
+	return "%s:%s:%s" % [str(node.is_waypoint), str(node.forced_junction), "|".join(parts)]
 
 
 # Used during cyan snapping to forecast the new port's boundary extension before
@@ -105,8 +180,15 @@ static func _calculate_target_port_data(
 	# Every outer lane side must contribute a boundary station. If one tangent
 	# pair is parallel/degenerate, use a conservative width-based fallback for
 	# that side rather than silently ignoring it.
-	var desired_depth: float = MIN_BOUNDARY_DEPTH
-	var missing_lane_depth: float = maxf(RoadMesh.VISUAL_INSET, road_width * 0.5 + OUTWARD_MARGIN)
+	# Even when the nearest tangent intersection falls almost directly on the
+	# physical port, the patch must extend far enough to cover the road's half
+	# width plus a small outward margin. This prevents a mathematically valid
+	# near-zero intersection from collapsing the whole junction towards its node.
+	var minimum_depth: float = maxf(
+		RoadMesh.VISUAL_INSET,
+		road_width * MIN_BOUNDARY_HALF_WIDTH_FACTOR + OUTWARD_MARGIN)
+	var desired_depth: float = maxf(MIN_BOUNDARY_DEPTH, minimum_depth)
+	var missing_lane_depth: float = minimum_depth
 	if target_lane_groups.is_empty():
 		desired_depth = missing_lane_depth
 	else:
@@ -152,26 +234,38 @@ static func _record_nearest_intersection(
 		record: Dictionary,
 		outward_projection: float,
 		intersection: Vector2) -> void:
+	# Measure the tangent intersection along the approach's outward axis. The
+	# selected point is the one nearest this outer lane's physical port; its
+	# signed projection then tells us whether the outward-offset boundary can
+	# actually lie on this road segment.
 	var lane_key: String = str(record["lane_group"])
-	# The straight patch edge sits OUTWARD from the tangent intersection.
-	# Projecting that point onto the approach axis gives its trim station from
-	# the physical port: intersection_projection + the constant outward margin.
+	var longitudinal_distance: float = absf(outward_projection)
+	if longitudinal_distance > MAX_TANGENT_INTERSECTION_REACH:
+		return
+	# The approach only exists on the outward side of its physical port. If the
+	# tangent intersection is behind that port (inside the junction), adding its
+	# absolute distance would incorrectly move the straight patch edge farther
+	# along the road. In that case the minimum width-based depth is used instead.
+	# For an intersection ahead of the port, place the edge OUTWARD from it by
+	# OUTWARD_MARGIN, measured along the actual outer-lane tangent.
 	var depth: float = maxf(0.0, outward_projection + OUTWARD_MARGIN)
-	if not closest_by_outer_lane.has(lane_key) or absf(outward_projection) < absf(float(closest_by_outer_lane[lane_key]["projection"])):
+	if not closest_by_outer_lane.has(lane_key) or longitudinal_distance < float(closest_by_outer_lane[lane_key]["projection"]):
 		closest_by_outer_lane[lane_key] = {
-			"projection": outward_projection,
+			"projection": longitudinal_distance,
+			"signed_projection": outward_projection,
 			"depth": depth,
 			"intersection": intersection,
 		}
 
 
 static func _get_outward_projection(intersection: Vector2, record: Dictionary) -> Variant:
-	var port: Vector3 = record["port"]
+	var tangent_origin: Vector2 = record["point"]
 	var outward: Vector2 = record["outward"]
-	var projection: float = (intersection - Vector2(port.x, port.z)).dot(outward)
-	# Intersections may lie slightly inward or outward from the physical port,
-	# especially with laterally offset ports. Only reject remote/implausible
-	# intersections; the signed projection determines the actual boundary station.
+	var projection: float = (intersection - tangent_origin).dot(outward)
+	# The intersection may lie on either side of the physical port. Keep the
+	# sign: a boundary derived from an intersection behind the port cannot be
+	# placed on the road approach, so it falls back to the minimum width-based
+	# depth instead of using its absolute distance and trimming too far inward.
 	if absf(projection) > MAX_TANGENT_INTERSECTION_REACH:
 		return null
 	return projection
@@ -218,37 +312,47 @@ static func _append_curve_records(
 static func _add_segment_lane_records(
 		groups: Dictionary, node: RoadNode, segment: RoadSegment,
 		curve: Curve3D, road_type: RoadType, is_start: bool, segment_key: String) -> void:
-	if curve == null or road_type == null:
+	if curve == null or road_type == null or curve.point_count < 2:
+		return
+	var curve_length: float = curve.get_baked_length()
+	if curve_length < 0.1:
 		return
 	var layout: LaneLayout = road_type.layout()
+	var physical_port_distance: float = 0.0 if is_start else curve_length
+	var interior_distance: float = minf(0.35, curve_length)
+	var interior_sample_distance: float = interior_distance if is_start else maxf(0.0, curve_length - interior_distance)
+
+	# Only endpoint lane positions/tangents are needed for boundary construction.
+	# Building a complete sampled Curve3D for every lane at every junction used
+	# to allocate hundreds/thousands of points repeatedly during each graph
+	# rebuild. Sampling two offset points directly is mathematically equivalent
+	# at the endpoint but avoids constructing those temporary lane curves.
 	for lane_index in range(layout.size()):
 		var direction: String = layout.lanes[lane_index]
-		var lane_curve: Curve3D = LaneBuilder.build_lane_curve(
-			curve, road_type, lane_index, direction, 0.0, 0.0)
-		if lane_curve == null:
-			continue
-		var lane_length: float = lane_curve.get_baked_length()
-		if lane_length < 0.1:
-			continue
-
 		var lane_starts_at_node: bool = (direction == "F" and is_start) or (direction == "B" and not is_start)
 		var is_exit: bool = lane_starts_at_node
 		var is_entry: bool = not is_exit
-		var at_start: bool = is_exit
-		var lane_point: Vector3 = lane_curve.sample_baked(0.0 if at_start else lane_length)
-		var sample_distance: float = minf(0.35, lane_length)
-		var sample_point: Vector3 = lane_curve.sample_baked(
-			sample_distance if at_start else maxf(0.0, lane_length - sample_distance))
+		var lane_point: Vector3 = _sample_lane_offset_point(
+			curve, road_type, lane_index, physical_port_distance, curve_length)
+		var sample_point: Vector3 = _sample_lane_offset_point(
+			curve, road_type, lane_index, interior_sample_distance, curve_length)
 		var travel_tangent: Vector2 = Vector2(
 			sample_point.x - lane_point.x, sample_point.z - lane_point.z)
-		if not at_start:
+		if not is_exit:
 			travel_tangent = -travel_tangent
 		if travel_tangent.length_squared() < 0.0001:
 			continue
 		travel_tangent = travel_tangent.normalized()
+
+		# Use the actual outer-lane tangent as the approach axis. At an exit it
+		# points away from the junction; at an entry the travel tangent points
+		# toward the junction, so invert it to obtain the same outward convention.
+		# This is more accurate than projecting onto the road centreline tangent on
+		# a curved or laterally offset approach.
 		var outward: Vector2 = travel_tangent if is_exit else -travel_tangent
 		var role: String = "entry" if is_entry else "exit"
-		var port: Vector3 = curve.get_point_position(0 if is_start else curve.point_count - 1)
+		var endpoint_index: int = 0 if is_start else curve.point_count - 1
+		var port: Vector3 = curve.get_point_position(endpoint_index)
 		var port_key: String = "%s:%s" % [segment_key, "start" if is_start else "end"]
 		var lateral_offset: float = road_type.lane_right_offset(lane_index)
 		var base_group_key: String = "%s:%s" % [segment_key, role]
@@ -276,6 +380,32 @@ static func _add_segment_lane_records(
 				group["min_offset"] = record
 			if lateral_offset > float(max_record["lateral_offset"]):
 				group["max_offset"] = record
+
+
+static func _sample_lane_offset_point(
+		curve: Curve3D, road_type: RoadType, lane_index: int,
+		distance: float, curve_length: float) -> Vector3:
+	var clamped_distance: float = clampf(distance, 0.0, curve_length)
+	var center: Vector3 = curve.sample_baked(clamped_distance)
+	var before: Vector3 = curve.sample_baked(maxf(0.0, clamped_distance - LaneBuilder.DELTA))
+	var after: Vector3 = curve.sample_baked(minf(curve_length, clamped_distance + LaneBuilder.DELTA))
+	var tangent: Vector3 = after - before
+	tangent.y = 0.0
+	if tangent.length_squared() < 0.0001:
+		tangent = after - center
+		tangent.y = 0.0
+	if tangent.length_squared() < 0.0001:
+		tangent = center - before
+		tangent.y = 0.0
+	if tangent.length_squared() < 0.0001:
+		tangent = Vector3.FORWARD
+	tangent = tangent.normalized()
+	var right: Vector3 = tangent.cross(Vector3.UP)
+	if right.length_squared() < 0.0001:
+		right = Vector3.RIGHT
+	else:
+		right = right.normalized()
+	return center + right * road_type.lane_right_offset(lane_index)
 
 
 static func _group_extreme_values(groups: Dictionary) -> Array[Dictionary]:

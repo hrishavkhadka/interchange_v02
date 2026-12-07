@@ -11,6 +11,10 @@ static func get_footprint(node: RoadNode) -> Array[Vector3]:
 	if node == null or node.segment_ends.size() < 2:
 		return []
 
+	var cache_signature: String = _footprint_signature(node)
+	if node._junction_footprint_cache_signature == cache_signature:
+		return node._junction_footprint_cache.duplicate()
+
 	var points: Array[Vector3] = []
 	for entry in node.segment_ends:
 		var seg: RoadSegment = entry["segment"]
@@ -38,6 +42,7 @@ static func get_footprint(node: RoadNode) -> Array[Vector3]:
 		points.append(trimmed_section["right"])
 
 	if points.size() < 3:
+		_cache_footprint(node, cache_signature, [])
 		return []
 
 	var unique: Array[Vector3] = []
@@ -51,10 +56,12 @@ static func get_footprint(node: RoadNode) -> Array[Vector3]:
 			unique.append(p)
 
 	if unique.size() < 3:
+		_cache_footprint(node, cache_signature, [])
 		return []
 
 	var hull: Array[Vector3] = _convex_hull_xz(unique)
 	if hull.size() < 3:
+		_cache_footprint(node, cache_signature, [])
 		return []
 
 	var centroid := Vector3.ZERO
@@ -69,13 +76,50 @@ static func get_footprint(node: RoadNode) -> Array[Vector3]:
 		if d.length_squared() > 0.0001:
 			d = d.normalized()
 		expanded.append(p + d * EXPAND)
+	_cache_footprint(node, cache_signature, expanded)
 	return expanded
 
+
+static func _cache_footprint(node: RoadNode, signature: String, footprint: Array[Vector3]) -> void:
+	node._junction_footprint_cache_signature = signature
+	node._junction_footprint_cache = footprint.duplicate()
+	var xz := PackedVector2Array()
+	for point in footprint:
+		xz.append(Vector2(point.x, point.z))
+	node._junction_footprint_xz_cache = xz
+
+
+static func _footprint_signature(node: RoadNode) -> String:
+	var parts: Array[String] = []
+	for entry in node.segment_ends:
+		var connection: Dictionary = entry
+		var segment_value: Variant = connection.get("segment")
+		if not is_instance_valid(segment_value):
+			continue
+		var segment: RoadSegment = segment_value
+		if segment.curve == null or segment.road_type == null:
+			continue
+		var is_start: bool = bool(connection.get("is_start", false))
+		var port: Vector3 = segment.get_endpoint_position(is_start)
+		var tangent: Vector3 = segment.get_endpoint_outward_tangent(is_start)
+		var inset: float = segment.get_visual_inset_distance(is_start)
+		var curve_length: float = segment.curve.get_baked_length()
+		var boundary_distance: float = inset if is_start else curve_length - inset
+		var boundary_center: Vector3 = segment.curve.sample_baked(boundary_distance)
+		parts.append("%d:%s:%.3f,%.3f,%.3f:%.3f,%.3f:%.3f:%.3f:%.3f:%.3f,%.3f,%.3f" % [
+			segment.get_instance_id(), "S" if is_start else "E",
+			port.x, port.y, port.z, tangent.x, tangent.z,
+			segment.road_type.total_width(), inset, curve_length,
+			boundary_center.x, boundary_center.y, boundary_center.z,
+		])
+	parts.sort()
+	return "|".join(parts)
+
 static func get_footprint_xz(node: RoadNode) -> PackedVector2Array:
-	var result := PackedVector2Array()
-	for p in get_footprint(node):
-		result.append(Vector2(p.x, p.z))
-	return result
+	if node == null:
+		return PackedVector2Array()
+	get_footprint(node)
+	return node._junction_footprint_xz_cache.duplicate()
 
 static func contains_xz(node: RoadNode, point: Vector2, edge_tolerance: float = 0.2) -> bool:
 	var polygon: PackedVector2Array = get_footprint_xz(node)

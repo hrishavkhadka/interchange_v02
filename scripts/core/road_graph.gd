@@ -9,14 +9,17 @@ var nodes: Array[RoadNode] = []
 var segments: Array[RoadSegment] = []
 var _next_id := 1
 var _next_seg_uid := 1
-var _suppress: bool = false
+var _batch_depth: int = 0
 
 func begin_batch() -> void:
-	_suppress = true
+	_batch_depth += 1
 
 func end_batch() -> void:
-	_suppress = false
-	graph_changed.emit()
+	if _batch_depth <= 0:
+		return
+	_batch_depth -= 1
+	if _batch_depth == 0:
+		graph_changed.emit()
 
 func find_nearest(pos: Vector3, radius: float = SNAP_RADIUS) -> RoadNode:
 	var best: RoadNode = null
@@ -38,7 +41,7 @@ func get_or_create(pos: Vector3, is_waypoint: bool = false, force_new: bool = fa
 	_next_id += 1
 	nodes.append(node)
 	node_added.emit(node)
-	if not _suppress:
+	if _batch_depth == 0:
 		graph_changed.emit()
 	return node
 
@@ -51,12 +54,12 @@ func register_segment(seg: RoadSegment) -> void:
 		_next_seg_uid += 1
 	if not segments.has(seg):
 		segments.append(seg)
-		if not _suppress:
+		if _batch_depth == 0:
 			graph_changed.emit()
 
 func unregister_segment(seg: RoadSegment) -> void:
 	segments.erase(seg)
-	if not _suppress:
+	if _batch_depth == 0:
 		graph_changed.emit()
 
 func clear() -> void:
@@ -64,6 +67,7 @@ func clear() -> void:
 	segments.clear()
 	_next_id = 1
 	_next_seg_uid = 1
+	_batch_depth = 0
 	graph_changed.emit()
 
 func segment_by_uid(uid: int) -> RoadSegment:

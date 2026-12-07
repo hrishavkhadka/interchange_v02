@@ -249,7 +249,9 @@ func _click_end_straight() -> void:
 	if _p_start.distance_to(_p_end) < road_type.lane_width: return
 
 	var curve := _two_point_curve(_p_start, _p_end)
-	if not _is_placement_valid(_p_start, _p_end, _start_t_segment, _end_t_segment, curve, _start_snap_target, _end_snap_target): return
+	if not _is_placement_valid(_p_start, _p_end, _start_t_segment, _end_t_segment, curve, _start_snap_target, _end_snap_target):
+		_report_placement_rejection()
+		return
 
 	_stage = BuildStage.NONE
 	_destroy_preview()
@@ -258,11 +260,13 @@ func _click_end_straight() -> void:
 	_guidelines.clear()
 
 	var half_width: float = road_type.total_width() * 0.5
+	RoadGraph.begin_batch()
 	var start_node: RoadNode = _materialize_endpoint(_p_start, _start_snap_target)
 	var end_node: RoadNode = _materialize_endpoint(_p_end, _end_snap_target)
 	_start_t_segment = null
 	_start_guide_dir = null
 	if start_node == null or end_node == null or start_node == end_node:
+		RoadGraph.end_batch()
 		_start_snap_target.clear()
 		_end_snap_target.clear()
 		return
@@ -273,6 +277,7 @@ func _click_end_straight() -> void:
 	_start_snap_target.clear()
 	_end_snap_target.clear()
 	_create_straight_chain_with_ports(start_node, end_node, road_type, _p_start, _p_end)
+	RoadGraph.end_batch()
 	cost_changed.emit(total_cost())
 
 func _click_curve_mid() -> void:
@@ -298,7 +303,9 @@ func _click_curve_end() -> void:
 	if _p_start.distance_to(_p_end) < road_type.lane_width: return
 	
 	var curve := _build_c_curve(_p_start, _p_mid1, _p_end)
-	if not _is_placement_valid(_p_start, _p_end, _start_t_segment, _end_t_segment, curve, _start_snap_target, _end_snap_target): return
+	if not _is_placement_valid(_p_start, _p_end, _start_t_segment, _end_t_segment, curve, _start_snap_target, _end_snap_target):
+		_report_placement_rejection()
+		return
 	_commit_curve_data(curve, _p_start, _p_end, false, _start_snap_target, _end_snap_target)
 
 func _click_scurve_mid1() -> void:
@@ -331,7 +338,9 @@ func _commit_scurve_preview() -> void:
 	if _p_start.distance_to(_p_end) < road_type.lane_width: return
 	
 	var curve := _build_s_curve(_p_start, _p_mid1, _p_mid2, _p_end)
-	if not _is_placement_valid(_p_start, _p_end, _start_t_segment, _end_t_segment, curve, _start_snap_target, _end_snap_target): return
+	if not _is_placement_valid(_p_start, _p_end, _start_t_segment, _end_t_segment, curve, _start_snap_target, _end_snap_target):
+		_report_placement_rejection()
+		return
 	_commit_curve_data(curve, _p_start, _p_end, true, _start_snap_target, _end_snap_target)
 
 func _commit_curve_data(curve: Curve3D, start_pos: Vector3, end_pos: Vector3, is_s_curve: bool, start_target: Dictionary, end_target: Dictionary) -> void:
@@ -342,12 +351,14 @@ func _commit_curve_data(curve: Curve3D, start_pos: Vector3, end_pos: Vector3, is
 	_guidelines.clear()
 
 	var half_width: float = road_type.total_width() * 0.5
+	RoadGraph.begin_batch()
 	var start_node: RoadNode = _materialize_endpoint(start_pos, start_target)
 	var end_node: RoadNode = _materialize_endpoint(end_pos, end_target)
 	_start_t_segment = null
 	_end_t_segment = null
 	_start_guide_dir = null
 	if start_node == null or end_node == null or start_node == end_node:
+		RoadGraph.end_batch()
 		_start_snap_target.clear()
 		_end_snap_target.clear()
 		return
@@ -384,6 +395,7 @@ func _commit_curve_data(curve: Curve3D, start_pos: Vector3, end_pos: Vector3, is
 				_create_segment_with_curve(prev_node, mid, road_type, CurveMath.slice(curve, (i - 1) * actual_step, i * actual_step))
 				prev_node = mid
 
+	RoadGraph.end_batch()
 	cost_changed.emit(total_cost())
 	_cleanup_degenerate_segments()
 
@@ -542,6 +554,8 @@ func _snap_color_for_kind(kind: String) -> Color:
 			return Color(1.0, 0.55, 0.2)
 		"junction":
 			return Color(0.2, 0.85, 1.0)
+		"junction_lane":
+			return Color(0.12, 0.95, 0.88)
 		"segment":
 			return Color(1.0, 0.55, 0.2)
 		_:
@@ -676,11 +690,11 @@ func _resolve_end(raw: Vector3, origin: Vector3, origin_t_seg: Variant, origin_g
 		_current_elevation = pos.y
 		_update_elevation_display()
 
-	var snap_target: Dictionary = _make_snap_target(pos_r)
+	var snap_target: Dictionary = _make_snap_target(pos_r, adopt_snap_elevation)
 	snap_target["point"] = pos
 	return { "point": pos, "kind": kind, "t_segment": t_seg, "direction_kind": dir_kind, "snap_target": snap_target }
 
-func _make_snap_target(result: Dictionary) -> Dictionary:
+func _make_snap_target(result: Dictionary, capture_split_snapshot: bool = false) -> Dictionary:
 	var segment_value: Variant = result.get("target_segment", result.get("t_segment"))
 	var segment_start: RoadNode = null
 	var segment_end: RoadNode = null
@@ -690,7 +704,11 @@ func _make_snap_target(result: Dictionary) -> Dictionary:
 		segment_start = segment_value.start_node
 		segment_end = segment_value.end_node
 		segment_road_type = segment_value.road_type
-		if segment_value.curve != null:
+		# Preview resolution runs every mouse frame. Duplicating an entire Curve3D
+		# there creates substantial allocation churn as the network grows. Capture
+		# the snapshot only on an actual click, when it is needed to split safely if
+		# the opposite endpoint also targets this same original segment.
+		if capture_split_snapshot and segment_value.curve != null:
 			segment_curve_snapshot = segment_value.curve.duplicate() as Curve3D
 	return {
 		"kind": str(result.get("kind", "free")),
@@ -706,7 +724,7 @@ func _make_snap_target(result: Dictionary) -> Dictionary:
 
 func _materialize_endpoint(pos: Vector3, target: Dictionary) -> RoadNode:
 	var kind: String = str(target.get("kind", "free"))
-	if kind in ["node", "junction"]:
+	if kind in ["node", "junction", "junction_lane"]:
 		var node_value: Variant = target.get("node")
 		if node_value is RoadNode and RoadGraph.nodes.has(node_value):
 			return node_value
@@ -811,7 +829,7 @@ func _absorb_target_waypoints(
 		incoming_is_start: bool, incoming_half_width: float,
 		protected_node: RoadNode = null) -> void:
 	var kind: String = str(target.get("kind", "free"))
-	if not (kind in ["node", "junction", "segment", "lane"]):
+	if not (kind in ["node", "junction", "junction_lane", "segment", "lane"]):
 		return
 	if junction_node == null or junction_node.segment_ends.size() < 2 or incoming_curve == null:
 		return
@@ -990,15 +1008,16 @@ func _create_segment(start_node: RoadNode, end_node: RoadNode, rt: RoadType) -> 
 	var seg := RoadSegment.new()
 	seg.start_node = start_node
 	seg.end_node = end_node
-	seg.setup(rt, _two_point_curve(start_node.position, end_node.position))
+	# Register both physical connections before setup() builds the mesh so the
+	# new segment receives its final per-port junction insets on the first build.
 	start_node.add_segment_end(seg, true)
 	end_node.add_segment_end(seg, false)
+	seg.setup(rt, _two_point_curve(start_node.position, end_node.position))
 	_segments_root.add_child(seg)
 	_segments.append(seg)
 	RoadGraph.register_segment(seg)
 	_rebuild_neighbours(start_node, seg)
 	_rebuild_neighbours(end_node, seg)
-	seg.rebuild_mesh()
 	return seg
 
 func _create_segment_with_curve(start_node: RoadNode, end_node: RoadNode, rt: RoadType, c: Curve3D) -> RoadSegment:
@@ -1006,19 +1025,24 @@ func _create_segment_with_curve(start_node: RoadNode, end_node: RoadNode, rt: Ro
 	var seg := RoadSegment.new()
 	seg.start_node = start_node
 	seg.end_node = end_node
-	seg.setup(rt, c)
 	start_node.add_segment_end(seg, true)
 	end_node.add_segment_end(seg, false)
+	seg.setup(rt, c)
 	_segments_root.add_child(seg)
 	_segments.append(seg)
 	RoadGraph.register_segment(seg)
 	_rebuild_neighbours(start_node, seg)
 	_rebuild_neighbours(end_node, seg)
-	seg.rebuild_mesh()
 	return seg
 
 func _rebuild_neighbours(node: RoadNode, exclude: RoadSegment) -> void:
-	if node == null: return
+	if node == null or node.segment_ends.size() < 2:
+		return
+	# Ordinary pass-through waypoints have no junction inset, so rebuilding all
+	# their neighbours on every chain subdivision is pure mesh work with no
+	# geometry change. Real bends and junctions still refresh their approaches.
+	if node.is_pass_through() or (node.is_waypoint and not node.forced_junction):
+		return
 	for entry in node.segment_ends:
 		var e: Dictionary = entry
 		var s: RoadSegment = e["segment"]
@@ -1150,7 +1174,7 @@ func _is_placement_valid(
 		var target: Dictionary = targets[i]
 		var kind: String = str(target.get("kind", "free"))
 		var target_point: Vector3 = target.get("point", start if i == 0 else end)
-		if kind in ["node", "junction"]:
+		if kind in ["node", "junction", "junction_lane"]:
 			var node_value: Variant = target.get("node")
 			if node_value is RoadNode:
 				connection_targets.append({
@@ -1178,7 +1202,18 @@ func _is_placement_valid(
 		var required_radius: float = half_width + (1.5 * road_type.lane_width)
 		if min_radius < required_radius:
 			valid = false
+			RoadOps.last_placement_rejection_reason = "curve radius %.2f m is below the %.2f m minimum" % [min_radius, required_radius]
 	return valid
+
+func _report_placement_rejection() -> void:
+	var reason: String = RoadOps.last_placement_rejection_reason
+	if reason.is_empty():
+		reason = "placement validation failed without a specific reason"
+	var start_kind: String = str(_start_snap_target.get("kind", "free"))
+	var end_kind: String = str(_end_snap_target.get("kind", "free"))
+	print("[road_builder] placement rejected: %s (start=%s, end=%s)" % [
+		reason, start_kind, end_kind,
+	])
 
 func _cleanup_degenerate_segments() -> void:
 	var to_remove: Array[RoadSegment] = []
