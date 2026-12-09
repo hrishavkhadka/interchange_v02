@@ -292,7 +292,7 @@ func _click_curve_mid() -> void:
 	_stage = BuildStage.CURVE_END
 
 func _click_curve_end() -> void:
-	var hit_raw: Variant = _ground_hit()
+	var hit_raw: Variant = _ground_hit(_current_elevation)
 	if hit_raw == null: return
 	var r := _resolve_end(hit_raw, _p_mid1, null, null, true)
 	_p_end = r["point"]
@@ -327,7 +327,7 @@ func _click_scurve_mid2() -> void:
 	_stage = BuildStage.SCURVE_END
 
 func _commit_scurve_preview() -> void:
-	var hit_raw: Variant = _ground_hit()
+	var hit_raw: Variant = _ground_hit(_current_elevation)
 	if hit_raw == null: return
 	var r := _resolve_end(hit_raw, _p_mid2, null, null, true)
 	_p_end = r["point"]
@@ -400,7 +400,7 @@ func _commit_curve_data(curve: Curve3D, start_pos: Vector3, end_pos: Vector3, is
 	_cleanup_degenerate_segments()
 
 func _update() -> void:
-	var hit_raw: Variant = _ground_hit()
+	var hit_raw: Variant = _ground_hit(_current_elevation)
 	if hit_raw == null: return
 	var hit: Vector3 = hit_raw
 	_update_guidelines(hit)
@@ -651,11 +651,28 @@ func _remove_segment_and_cleanup(seg: RoadSegment) -> void:
 	if not is_instance_valid(seg): return
 	var sn := seg.start_node
 	var en := seg.end_node
+	# Demote before unregister_segment() emits graph_changed, so LaneGraph and
+	# JunctionRenderer rebuild against the final degree-two topology.
+	_demote_automatic_junction_if_reduced(sn, seg)
+	_demote_automatic_junction_if_reduced(en, seg)
 	_detach_and_remove(seg)
 	var removed_any: bool = false
 	if _cleanup_node(sn): removed_any = true
 	if _cleanup_node(en): removed_any = true
 	if removed_any: RoadGraph.graph_changed.emit()
+
+func _demote_automatic_junction_if_reduced(node: RoadNode, removed_segment: RoadSegment) -> void:
+	if node == null or not node.auto_promoted_to_junction:
+		return
+	var remaining_connections: int = 0
+	for entry in node.segment_ends:
+		var connection: Dictionary = entry
+		if connection.get("segment") != removed_segment:
+			remaining_connections += 1
+	if remaining_connections > 2:
+		return
+	node.forced_junction = false
+	node.auto_promoted_to_junction = false
 
 func _cleanup_node(node: RoadNode) -> bool:
 	if node == null: return false
@@ -845,7 +862,10 @@ func _absorb_waypoints_into_junction(
 	# Re-evaluate after each successful merge. One waypoint can become a new
 	# junction approach to the next waypoint in a generated chain.
 	var safety: int = 0
-	while safety < 8:
+	# Each successful merge removes one node, so the starting node count is a
+	# strict upper bound even while the graph is being mutated.
+	var max_absorptions: int = maxi(1, RoadGraph.nodes.size())
+	while safety < max_absorptions:
 		safety += 1
 		var candidates: Array[RoadNode] = RoadOps.get_absorbable_waypoints(
 			junction_node, incoming_curve, incoming_is_start, road_type, protected_node)
@@ -869,6 +889,7 @@ func _promote_target_waypoint_to_junction(node: RoadNode) -> void:
 	# renderer and lane builder from treating it as a mere curve control point.
 	if node != null and node.is_waypoint and not node.forced_junction:
 		node.forced_junction = true
+		node.auto_promoted_to_junction = true
 
 
 func _create_straight_chain_with_ports(start_node: RoadNode, end_node: RoadNode, rt: RoadType, start_port: Vector3, end_port: Vector3) -> void:
@@ -915,7 +936,7 @@ func _absorb_waypoint(
 		incoming_node: RoadNode = null,
 		incoming_is_start: bool = false,
 		incoming_half_width: float = 0.0) -> RoadSegment:
-	if w == null or not w.is_waypoint or w.segment_ends.size() != 2:
+	if not RoadOps._is_absorbable_degree_two_waypoint(w):
 		return null
 	var seg_a: RoadSegment = w.segment_ends[0]["segment"]
 	var seg_b: RoadSegment = w.segment_ends[1]["segment"]
@@ -933,10 +954,16 @@ func _absorb_waypoint(
 
 	var a_outer_port: Vector3 = seg_a.get_endpoint_position(not a_is_start)
 	var b_outer_port: Vector3 = seg_b.get_endpoint_position(not b_is_start)
-	# The intermediate waypoint's custom curve shaping and elevation profile are
-	# intentionally discarded. Rebuild a simple candidate between the preserved
-	# outer physical ports, then validate grade and collisions before mutation.
-	var merged_curve: Curve3D = _two_point_curve(a_outer_port, b_outer_port)
+	# Join the two source curves at the absorbed node without flattening them.
+	# Reversing a Curve3D requires swapping and negating its in/out handles.
+	# This keeps both cubic spans (including their elevation profiles) intact.
+	var merged_curve: Curve3D = _merge_curves_through_waypoint(
+		seg_a.curve, a_is_start, seg_b.curve, not b_is_start)
+	if merged_curve == null:
+		return null
+	if merged_curve.get_point_position(0).distance_to(a_outer_port) > 0.01 \
+			or merged_curve.get_point_position(merged_curve.point_count - 1).distance_to(b_outer_port) > 0.01:
+		return null
 	var road_profile: RoadType = seg_a.road_type
 
 	if not RoadOps.is_absorbed_segment_candidate_valid(
@@ -961,6 +988,44 @@ func _absorb_waypoint(
 		other_a, other_b, road_profile, merged_curve)
 	RoadGraph.end_batch()
 	return merged_segment
+
+func _merge_curves_through_waypoint(
+		curve_a: Curve3D, reverse_a: bool, curve_b: Curve3D, reverse_b: bool) -> Curve3D:
+	if curve_a == null or curve_b == null or curve_a.point_count < 2 or curve_b.point_count < 2:
+		return null
+	var merged := Curve3D.new()
+	merged.bake_interval = minf(curve_a.bake_interval, curve_b.bake_interval)
+	if not _append_oriented_curve(merged, curve_a, reverse_a):
+		return null
+	if not _append_oriented_curve(merged, curve_b, reverse_b):
+		return null
+	return merged if merged.point_count >= 3 else null
+
+func _append_oriented_curve(target: Curve3D, source: Curve3D, reverse: bool) -> bool:
+	if target == null or source == null or source.point_count < 2:
+		return false
+	var count: int = source.point_count
+	for i in range(count):
+		var source_index: int = count - 1 - i if reverse else i
+		var position: Vector3 = source.get_point_position(source_index)
+		var in_handle: Vector3 = source.get_point_in(source_index)
+		var out_handle: Vector3 = source.get_point_out(source_index)
+		if reverse:
+			in_handle = -source.get_point_out(source_index)
+			out_handle = -source.get_point_in(source_index)
+
+		if target.point_count == 0:
+			target.add_point(position, in_handle, out_handle)
+		elif i == 0:
+			var join_index: int = target.point_count - 1
+			if target.get_point_position(join_index).distance_to(position) > 0.10:
+				return false
+			# Preserve the incoming handle from the first curve and take the
+			# outgoing handle from the second curve at the shared waypoint.
+			target.set_point_out(join_index, out_handle)
+		else:
+			target.add_point(position, in_handle, out_handle)
+	return true
 
 func _segment_has_curve(seg: RoadSegment) -> bool:
 	if seg.curve == null or seg.curve.point_count < 2: return false
@@ -1041,7 +1106,7 @@ func _rebuild_neighbours(node: RoadNode, exclude: RoadSegment) -> void:
 	# Ordinary pass-through waypoints have no junction inset, so rebuilding all
 	# their neighbours on every chain subdivision is pure mesh work with no
 	# geometry change. Real bends and junctions still refresh their approaches.
-	if node.is_pass_through() or (node.is_waypoint and not node.forced_junction):
+	if node.is_pass_through() or node.is_pure_waypoint():
 		return
 	for entry in node.segment_ends:
 		var e: Dictionary = entry
@@ -1167,6 +1232,19 @@ func _is_placement_valid(
 		t_start: Variant, t_end: Variant,
 		curve: Curve3D,
 		start_target: Dictionary = {}, end_target: Dictionary = {}) -> bool:
+	if not _is_snap_target_materializable(start_target, start, "start"):
+		return false
+	if not _is_snap_target_materializable(end_target, end, "end"):
+		return false
+
+	var start_kind: String = str(start_target.get("kind", "free"))
+	var end_kind: String = str(end_target.get("kind", "free"))
+	if start_kind in ["node", "junction", "junction_lane"] \
+			and end_kind in ["node", "junction", "junction_lane"]:
+		if start_target.get("node") == end_target.get("node"):
+			RoadOps.last_placement_rejection_reason = "both road ends target the same junction node"
+			return false
+
 	var target_segments: Array = []
 	var connection_targets: Array = []
 	var targets: Array[Dictionary] = [start_target, end_target]
@@ -1204,6 +1282,44 @@ func _is_placement_valid(
 			valid = false
 			RoadOps.last_placement_rejection_reason = "curve radius %.2f m is below the %.2f m minimum" % [min_radius, required_radius]
 	return valid
+
+func _is_snap_target_materializable(target: Dictionary, position: Vector3, endpoint_name: String) -> bool:
+	var kind: String = str(target.get("kind", "free"))
+	if kind in ["free", "guide"]:
+		return true
+
+	if kind in ["node", "junction", "junction_lane"]:
+		var node_value: Variant = target.get("node")
+		if node_value is RoadNode and RoadGraph.nodes.has(node_value):
+			return true
+		RoadOps.last_placement_rejection_reason = "%s snap target is no longer a valid junction node" % endpoint_name
+		return false
+
+	if kind in ["segment", "lane"]:
+		var segment_value: Variant = target.get("segment")
+		if not (segment_value is RoadSegment):
+			RoadOps.last_placement_rejection_reason = "%s snap target has no road segment" % endpoint_name
+			return false
+		var segment: RoadSegment = segment_value
+		if not is_instance_valid(segment) or not RoadGraph.segments.has(segment) \
+				or segment.curve == null:
+			RoadOps.last_placement_rejection_reason = "%s snap target road no longer exists" % endpoint_name
+			return false
+		var segment_length: float = segment.curve.get_baked_length()
+		var closest: Dictionary = RoadOps._get_closest_point_on_curve(
+			position, segment.curve, segment_length)
+		var split_distance: float = float(closest.get("bake", -1.0))
+		if split_distance <= 0.1 or split_distance >= segment_length - 0.1:
+			# A lane hit at a junction's trimmed endpoint should have been converted
+			# to its logical node target by SnapResolver. A remaining split target at
+			# the physical segment endpoint cannot be split into two valid segments.
+			RoadOps.last_placement_rejection_reason = "%s road snap is too close to a segment endpoint to split" % endpoint_name
+			return false
+		return true
+
+	RoadOps.last_placement_rejection_reason = "%s snap target type '%s' cannot be materialized" % [endpoint_name, kind]
+	return false
+
 
 func _report_placement_rejection() -> void:
 	var reason: String = RoadOps.last_placement_rejection_reason

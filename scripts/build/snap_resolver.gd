@@ -1,23 +1,25 @@
 class_name SnapResolver
 extends RefCounted
 
-const NODE_SNAP_RADIUS: float = 3.50
-const WAYPOINT_SNAP_RADIUS: float = 0.80
+const NODE_SNAP_RADIUS: float = 4.75
+const WAYPOINT_SNAP_RADIUS: float = 4.00
+const WAYPOINT_CENTER_CORE_RADIUS: float = 3.25
 const ANGLE_TOLERANCE_DEG: float = 9.0
 const GUIDE_SNAP_RADIUS: float = 1.25
-const JUNCTION_SNAP_HEIGHT_TOLERANCE: float = 1.5
-const NODE_CENTER_CORE_RADIUS: float = 2.25
+const JUNCTION_SNAP_HEIGHT_TOLERANCE: float = 3.5
+const JUNCTION_ATTACHMENT_HEIGHT_TOLERANCE: float = 3.5
+const NODE_CENTER_CORE_RADIUS: float = 2.00
+const LANE_ENDPOINT_NODE_SNAP_DISTANCE: float = 1.25
+const JUNCTION_LANE_ENDPOINT_PATCH_TOLERANCE: float = 2.5
 # Road-segment split snapping alone avoids the exact node endpoint. Lane snaps have no such exclusion.
 const SEGMENT_ENDPOINT_EXCLUSION: float = 0.45
 const LANE_WAYPOINT_ENDPOINT_PRIORITY_DISTANCE: float = 2.0
 const JUNCTION_PORT_EXTENT_FACTOR: float = 2.5
 const JUNCTION_PORT_EXTENT_MIN: float = 12.0
 const JUNCTION_PORT_EXTENT_MAX: float = 80.0
-const JUNCTION_FOOTPRINT_AREA_FACTOR: float = 8.0
-const JUNCTION_MAX_ASPECT_RATIO: float = 12.0
 
-# Junction-area attachment is tested by endpoint-footprint overlap and a
-# prospective width-scaled footprint envelope, not by distance to node center.
+# Offset junction attachment uses the rendered patch as a shallow 3D volume
+# and keeps the selected cursor position as the physical port.
 
 static func resolve_position(
 		raw: Vector3, ray_origin: Vector3, ray_dir: Vector3,
@@ -25,14 +27,14 @@ static func resolve_position(
 		approach_origin: Variant = null) -> Dictionary:
 	var node_candidate: RoadNode = null
 	var node_core_candidate: RoadNode = null
+	var waypoint_core_candidate: RoadNode = null
 	if settings.snap_node:
-		# The green core remains strong, but a lane-connector centerline that is
-		# visibly closer to the cursor may win. This makes the actual junction lane
-		# paths selectable without sacrificing the node-center target.
-		node_core_candidate = _find_snap_node_core_ray(
-			ray_origin, ray_dir, raw.y, road_type, approach_origin)
-		node_candidate = _find_snap_node_ray(
-			ray_origin, ray_dir, raw.y, road_type, approach_origin)
+		# Direct logical-node acquisition is independent of junction-growth
+		# limits. Growth is checked only for an offset port that expands the patch.
+		node_core_candidate = _find_snap_node_core_ray(ray_origin, ray_dir, raw.y)
+		waypoint_core_candidate = _find_snap_waypoint_core_ray(
+			ray_origin, ray_dir, raw.y)
+		node_candidate = _find_snap_node_ray(ray_origin, ray_dir, raw.y)
 
 	# Lane-connector arcs are real lane centerlines inside the junction patch.
 	# They remain selectable even when disabled for traffic, because disabled arcs
@@ -40,14 +42,43 @@ static func resolve_position(
 	var arc_hit: Variant = null
 	if settings.snap_lane:
 		arc_hit = RoadOps.find_junction_lane_under_point(raw)
+	var core_node_candidate: RoadNode = node_core_candidate
+	if waypoint_core_candidate != null:
+		if core_node_candidate == null:
+			core_node_candidate = waypoint_core_candidate
+		else:
+			var node_core_distance: float = _ray_distance_to_node(
+				ray_origin, ray_dir, core_node_candidate)
+			var waypoint_core_distance: float = _ray_distance_to_node(
+				ray_origin, ray_dir, waypoint_core_candidate)
+			if waypoint_core_distance < node_core_distance:
+				core_node_candidate = waypoint_core_candidate
+
+	# A junction's centre handle is a small, precise target. The rest of its
+	# patch must remain available for lane-arc or offset-port acquisition; using
+	# the entire node-core radius here would collapse nearby offset ports back to
+	# node.position and turn an intended offset connection into a centred one.
+	if core_node_candidate != null and core_node_candidate.segment_ends.size() >= 2 \
+			and not core_node_candidate.is_pass_through() \
+			and not core_node_candidate.is_pure_waypoint():
+		var junction_center_distance: float = Vector2(
+			raw.x - core_node_candidate.position.x,
+			raw.z - core_node_candidate.position.z).length()
+		if junction_center_distance > 1.25:
+			core_node_candidate = null
+
 	if arc_hit != null:
 		var arc: LaneArc = arc_hit["arc"]
-		var choose_arc: bool = node_core_candidate == null
-		if node_core_candidate != null:
+		var choose_arc: bool = core_node_candidate == null
+		if core_node_candidate != null:
 			var node_distance: float = Vector2(
-				raw.x - node_core_candidate.position.x,
-				raw.z - node_core_candidate.position.z).length()
-			choose_arc = float(arc_hit.get("dist", INF)) + 0.20 < node_distance
+				raw.x - core_node_candidate.position.x,
+				raw.z - core_node_candidate.position.z).length()
+			# A lane connector wins whenever it is clearly closer to the cursor
+			# than the logical node centre. There is no large dead zone around the
+			# centre: the exact centre still belongs to the node because its distance
+			# is zero, while nearby lane arcs remain individually selectable.
+			choose_arc = float(arc_hit.get("dist", INF)) + 0.45 < node_distance
 		if choose_arc:
 			return {
 				"point": arc_hit["point"], "kind": "junction_lane",
@@ -55,8 +86,29 @@ static func resolve_position(
 				"target_segment": null, "bake_dist": -1.0, "guide_dir": null,
 				"lane_arc": arc,
 			}
-	if node_core_candidate != null:
-		return _node_snap_result(node_core_candidate)
+	if core_node_candidate != null:
+		return _node_snap_result(core_node_candidate)
+
+	# Junction-volume attachment wins over ordinary road/lane splitting for
+	# either endpoint. This prevents patch-edge lane lines from accidentally
+	# becoming segment-split targets and allows a short new arm to start or end
+	# inside the same attachment volume. Lane connector arcs are resolved above.
+	if settings.snap_junction and road_type != null:
+		# Either endpoint can attach inside the junction's shallow volume. For a
+		# start point there is no approach direction yet, so the endpoint-cap
+		# overlap is used; the clicked XZ position is still retained as its port.
+		var junction_node: RoadNode = _find_snap_junction_region(raw, road_type, approach_origin)
+		if junction_node != null:
+			var port_position := Vector3(raw.x, junction_node.position.y, raw.z)
+			return {
+				"point": port_position,
+				"kind": "junction",
+				"t_segment": null,
+				"target_node": junction_node,
+				"target_segment": null,
+				"bake_dist": -1.0,
+				"guide_dir": null,
+			}
 
 	# Compare lane and road centerline distances. The road centerline wins close
 	# ties; an individual lane wins when the cursor is meaningfully closer to its
@@ -67,6 +119,15 @@ static func resolve_position(
 	var segment_hit: Variant = null
 	if settings.snap_segment:
 		segment_hit = RoadOps.find_segment_under_point(raw)
+	if lane_hit != null:
+		# A lane endpoint is already connected to its logical RoadNode. Treat a
+		# hit at a trimmed junction-lane endpoint as an attachment to that node,
+		# rather than splitting the underlying road a few metres before the node.
+		# This is also what makes the lane lines at the patch edge usable targets.
+		var lane_endpoint_target: Dictionary = _lane_endpoint_node_snap_result(lane_hit, raw)
+		if not lane_endpoint_target.is_empty():
+			return lane_endpoint_target
+
 	if lane_hit != null and segment_hit != null:
 		var lane_distance: float = float(lane_hit.get("dist", INF))
 		var segment_distance: float = float(segment_hit.get("dist", INF))
@@ -74,10 +135,8 @@ static func resolve_position(
 		var lane_near_generated_waypoint: bool = false
 		if lane_value is Lane:
 			var lane: Lane = lane_value
-			var from_waypoint: bool = lane.from_node != null and lane.from_node.is_waypoint \
-				and not lane.from_node.forced_junction
-			var to_waypoint: bool = lane.to_node != null and lane.to_node.is_waypoint \
-				and not lane.to_node.forced_junction
+			var from_waypoint: bool = lane.from_node != null and _is_generated_waypoint(lane.from_node)
+			var to_waypoint: bool = lane.to_node != null and _is_generated_waypoint(lane.to_node)
 			var lane_offset: float = float(lane_hit.get("bake_dist", 0.0))
 			var distance_from_lane_end: float = minf(lane_offset, maxf(0.0, lane.length - lane_offset))
 			lane_near_generated_waypoint = distance_from_lane_end <= LANE_WAYPOINT_ENDPOINT_PRIORITY_DISTANCE \
@@ -91,23 +150,6 @@ static func resolve_position(
 		return _segment_snap_result(segment_hit)
 	if lane_hit != null:
 		return _lane_snap_result(lane_hit)
-
-	# Junction-region snapping tests the incoming road's endpoint-side footprint
-	# against the current rendered patch. The target keeps the selected logical
-	# node while the physical endpoint remains at the cursor as an offset port.
-	if settings.snap_junction and road_type != null:
-		var junction_node: RoadNode = _find_snap_junction_region(raw, road_type, approach_origin)
-		if junction_node != null:
-			var port_position := Vector3(raw.x, junction_node.position.y, raw.z)
-			return {
-				"point": port_position,
-				"kind": "junction",
-				"t_segment": null,
-				"target_node": junction_node,
-				"target_segment": null,
-				"bake_dist": -1.0,
-				"guide_dir": null,
-			}
 
 	# A node/waypoint that did not win its priority region can still be selected
 	# when no junction, lane or segment target is available.
@@ -146,6 +188,58 @@ static func _lane_snap_result(lane_hit: Dictionary) -> Dictionary:
 	}
 
 
+static func _lane_endpoint_node_snap_result(lane_hit: Dictionary, raw: Vector3) -> Dictionary:
+	var lane_value: Variant = lane_hit.get("lane")
+	if not (lane_value is Lane):
+		return {}
+	var lane: Lane = lane_value
+	if lane.length < 0.1 or lane.from_node == null or lane.to_node == null:
+		return {}
+
+	var raw_bake_distance: float = float(lane_hit.get("bake_dist", -1.0))
+	if raw_bake_distance < 0.0:
+		return {}
+	var bake_distance: float = clampf(raw_bake_distance, 0.0, lane.length)
+	var from_distance: float = bake_distance
+	var to_distance: float = lane.length - bake_distance
+	var target_node: RoadNode = lane.from_node if from_distance <= to_distance else lane.to_node
+	var distance_to_endpoint: float = minf(from_distance, to_distance)
+	if target_node == null or not RoadGraph.nodes.has(target_node):
+		return {}
+
+	var road_type: RoadType = lane.segment.road_type if lane.segment != null else null
+	var endpoint_limit: float = LANE_ENDPOINT_NODE_SNAP_DISTANCE
+	if road_type != null:
+		endpoint_limit = maxf(endpoint_limit, road_type.lane_width * 0.75)
+	if distance_to_endpoint > endpoint_limit:
+		return {}
+	if absf(target_node.position.y - raw.y) > JUNCTION_ATTACHMENT_HEIGHT_TOLERANCE:
+		return {}
+
+	var is_junction_target: bool = target_node.segment_ends.size() >= 2 \
+		and not _is_generated_waypoint(target_node) and not target_node.is_pass_through()
+	if is_junction_target:
+		var patch_distance: float = JunctionMesh.distance_to_footprint_xz(
+			target_node, Vector2(raw.x, raw.z))
+		if patch_distance > JUNCTION_LANE_ENDPOINT_PATCH_TOLERANCE:
+			return {}
+	else:
+		# On an ordinary open endpoint or pass-through waypoint, require a much
+		# tighter endpoint hit so interior lane snaps continue to split the road.
+		if distance_to_endpoint > LANE_ENDPOINT_NODE_SNAP_DISTANCE:
+			return {}
+
+	return {
+		"point": lane_hit.get("point", raw),
+		"kind": "junction_lane" if is_junction_target else "node",
+		"t_segment": null,
+		"target_node": target_node,
+		"target_segment": null,
+		"bake_dist": -1.0,
+		"guide_dir": null,
+	}
+
+
 static func _segment_snap_result(segment_hit: Dictionary) -> Dictionary:
 	var segment: RoadSegment = segment_hit["segment"]
 	return {
@@ -168,7 +262,9 @@ static func _node_snap_result(node: RoadNode) -> Dictionary:
 	}
 
 static func _is_generated_waypoint(node: RoadNode) -> bool:
-	return node != null and node.is_waypoint and not node.forced_junction
+	# Only a node whose two physical ports still meet is a curve-splitting
+	# waypoint. Offset two-arm nodes and promoted nodes are selectable as junctions.
+	return node != null and node.is_pure_waypoint()
 
 
 static func _point_is_away_from_segment_endpoints(seg: RoadSegment, point: Vector3) -> bool:
@@ -176,19 +272,6 @@ static func _point_is_away_from_segment_endpoints(seg: RoadSegment, point: Vecto
 		return false
 	return point.distance_to(seg.get_endpoint_position(true)) > SEGMENT_ENDPOINT_EXCLUSION \
 		and point.distance_to(seg.get_endpoint_position(false)) > SEGMENT_ENDPOINT_EXCLUSION
-
-static func _node_snap_within_growth_budget(
-		node: RoadNode, road_type: RoadType, approach_origin: Variant) -> bool:
-	if node == null or road_type == null:
-		return false
-	# Ordinary endpoints and generated degree-two waypoints can become new
-	# junctions when deliberately selected. They do not yet define an established
-	# multi-arm footprint, so the growth budget must not block their node snap.
-	if node.segment_ends.size() < 2 or _is_generated_waypoint(node):
-		return true
-	var node_xz := Vector2(node.position.x, node.position.z)
-	return _within_junction_growth_budget(node, node_xz, road_type, approach_origin)
-
 
 static func _ray_xz_at_height(origin: Vector3, direction: Vector3, height: float) -> Vector2:
 	if absf(direction.y) < 0.0001:
@@ -201,18 +284,18 @@ static func _ray_xz_at_height(origin: Vector3, direction: Vector3, height: float
 
 
 static func _find_snap_node_core_ray(
-		origin: Vector3, dir: Vector3, reference_height: float,
-		road_type: RoadType, approach_origin: Variant) -> RoadNode:
+		origin: Vector3, dir: Vector3, reference_height: float) -> RoadNode:
 	var best: RoadNode = null
 	var best_distance: float = NODE_CENTER_CORE_RADIUS
 	var search_center: Vector2 = _ray_xz_at_height(origin, dir, reference_height)
-	var search_bounds := Rect2(search_center - Vector2.ONE * NODE_CENTER_CORE_RADIUS,
-		Vector2.ONE * NODE_CENTER_CORE_RADIUS * 2.0)
+	var search_radius: float = NODE_CENTER_CORE_RADIUS + JUNCTION_SNAP_HEIGHT_TOLERANCE
+	var search_bounds := Rect2(search_center - Vector2.ONE * search_radius,
+		Vector2.ONE * search_radius * 2.0)
 	for node in RoadOps.query_nodes_in_bounds(search_bounds):
-		# Waypoints, including manually forced waypoints, should not steal an
-		# individual lane snap. They remain available through the normal lower-
-		# priority node snap after lane/segment targets have been considered.
-		if node == null or node.is_waypoint:
+		# Ordinary generated waypoints should not steal an individual lane snap.
+		# A promoted/forced waypoint is a real junction and must remain directly
+		# selectable in the high-priority center core.
+		if node == null or _is_generated_waypoint(node):
 			continue
 		if absf(node.position.y - reference_height) > JUNCTION_SNAP_HEIGHT_TOLERANCE:
 			continue
@@ -222,21 +305,51 @@ static func _find_snap_node_core_ray(
 			continue
 		var closest: Vector3 = origin + dir * projection
 		var distance: float = closest.distance_to(node.position)
-		if distance < best_distance and _node_snap_within_growth_budget(node, road_type, approach_origin):
+		if distance < best_distance:
+			best_distance = distance
+			best = node
+	return best
+
+
+static func _ray_distance_to_node(origin: Vector3, dir: Vector3, node: RoadNode) -> float:
+	if node == null:
+		return INF
+	var to_node: Vector3 = node.position - origin
+	var projection: float = to_node.dot(dir)
+	if projection < 0.0:
+		return INF
+	return (origin + dir * projection).distance_to(node.position)
+
+
+static func _find_snap_waypoint_core_ray(
+		origin: Vector3, dir: Vector3, reference_height: float) -> RoadNode:
+	var best: RoadNode = null
+	var best_distance: float = WAYPOINT_CENTER_CORE_RADIUS
+	var search_center: Vector2 = _ray_xz_at_height(origin, dir, reference_height)
+	var search_radius: float = WAYPOINT_CENTER_CORE_RADIUS + JUNCTION_SNAP_HEIGHT_TOLERANCE
+	var search_bounds := Rect2(search_center - Vector2.ONE * search_radius,
+		Vector2.ONE * search_radius * 2.0)
+	for node in RoadOps.query_nodes_in_bounds(search_bounds):
+		if node == null or not _is_generated_waypoint(node):
+			continue
+		if absf(node.position.y - reference_height) > JUNCTION_SNAP_HEIGHT_TOLERANCE:
+			continue
+		var distance: float = _ray_distance_to_node(origin, dir, node)
+		if distance < best_distance:
 			best_distance = distance
 			best = node
 	return best
 
 
 static func _find_snap_node_ray(
-		origin: Vector3, dir: Vector3, reference_height: float,
-		road_type: RoadType, approach_origin: Variant) -> RoadNode:
+		origin: Vector3, dir: Vector3, reference_height: float) -> RoadNode:
 	var best: RoadNode = null
 	var best_score: float = INF
 	var search_center: Vector2 = _ray_xz_at_height(origin, dir, reference_height)
 	var search_radius: float = NODE_SNAP_RADIUS
-	var search_bounds := Rect2(search_center - Vector2.ONE * search_radius,
-		Vector2.ONE * search_radius * 2.0)
+	var query_radius: float = search_radius + JUNCTION_SNAP_HEIGHT_TOLERANCE
+	var search_bounds := Rect2(search_center - Vector2.ONE * query_radius,
+		Vector2.ONE * query_radius * 2.0)
 	for node in RoadOps.query_nodes_in_bounds(search_bounds):
 		if node == null:
 			continue
@@ -251,8 +364,6 @@ static func _find_snap_node_ray(
 		var closest: Vector3 = origin + dir * projection
 		var distance: float = closest.distance_to(node.position)
 		if distance > limit:
-			continue
-		if not _node_snap_within_growth_budget(node, road_type, approach_origin):
 			continue
 		# Prefer the nearest actual target. A tiny tie-break favours a logical
 		# junction over an automatically generated waypoint at the same location.
@@ -274,9 +385,12 @@ static func _find_snap_junction_region(
 	for node in RoadOps.query_nodes_in_bounds(search_bounds):
 		if node == null or node.segment_ends.size() < 2:
 			continue
-		if _is_generated_waypoint(node) or node.is_pass_through():
+		if node.is_pure_waypoint() or node.is_pass_through():
 			continue
-		if absf(node.position.y - raw.y) > JUNCTION_SNAP_HEIGHT_TOLERANCE:
+		# Cyan attachment is deliberately more forgiving vertically than a
+		# direct node snap: it represents a shallow 3D junction attachment volume,
+		# not the visible patch's exact elevation plane.
+		if absf(node.position.y - raw.y) > JUNCTION_ATTACHMENT_HEIGHT_TOLERANCE:
 			continue
 		var cumulative_width: float = _get_cumulative_junction_width(node, road_type)
 		var broad_reach: float = clampf(
@@ -287,17 +401,23 @@ static func _find_snap_junction_region(
 		var patch: PackedVector2Array = JunctionMesh.get_footprint_xz(node)
 		if patch.size() < 3:
 			continue
-		# The incoming end-cap/approach footprint must physically overlap the
-		# current patch. The candidate is tested against the patch itself, not a
-		# fixed-radius circle around the logical node center.
+		# Prefer physical endpoint-volume inclusion. The approach-corridor overlap
+		# remains a fallback for endpoints approaching the outer side of the patch.
+		# Treat the rendered patch plus roughly half an incoming road width as a
+		# shallow attachment volume. A short segment must not need to cross a
+		# minimum area of the patch before its endpoint can join the junction.
+		# Keep the cursor's XZ position as the physical port (offset connection).
+		var patch_distance: float = JunctionMesh.distance_to_footprint_xz(node, raw_xz)
+		var endpoint_inside_volume: bool = patch_distance <= maxf(1.0, road_type.total_width() * 0.5)
 		var overlap_score: float = _junction_endpoint_overlap_score(
 			node, raw_xz, road_type, approach_origin, patch)
-		if overlap_score <= 0.0:
+		if not endpoint_inside_volume and overlap_score <= 0.0:
 			continue
-		if not _within_junction_growth_budget(node, raw_xz, road_type, approach_origin, patch):
+		if not _within_junction_growth_budget(node, raw_xz, road_type):
 			continue
-		if overlap_score > best_overlap_score:
-			best_overlap_score = overlap_score
+		var candidate_score: float = maxf(overlap_score, 0.001) - patch_distance * 0.01
+		if candidate_score > best_overlap_score:
+			best_overlap_score = candidate_score
 			best = node
 	return best
 
@@ -375,96 +495,21 @@ static func _get_cumulative_junction_width(node: RoadNode, incoming_road_type: R
 
 static func _within_junction_growth_budget(
 		node: RoadNode, candidate_port: Vector2,
-		incoming_road_type: RoadType, approach_origin: Variant = null,
-		existing_footprint: PackedVector2Array = PackedVector2Array()) -> bool:
+		incoming_road_type: RoadType) -> bool:
 	if node == null or incoming_road_type == null:
 		return false
-
-	# Use cumulative approach width, not root-sum-square width. The same bounded
-	# reach is used by endpoint-overlap detection so cyan snapping grows with the
-	# actual junction rather than remaining a small node-centred target.
+	# Keep offset ports bounded relative to the logical junction, but do not let
+	# the length or aspect ratio of the entire incoming road decide whether its
+	# endpoint can attach. The endpoint corridor/patch overlap was already tested
+	# by _junction_endpoint_overlap_score().
 	var cumulative_width: float = _get_cumulative_junction_width(node, incoming_road_type)
-
 	var max_extent: float = clampf(
 		cumulative_width * JUNCTION_PORT_EXTENT_FACTOR,
 		JUNCTION_PORT_EXTENT_MIN,
 		JUNCTION_PORT_EXTENT_MAX)
-	var center := Vector2(node.position.x, node.position.z)
-	if candidate_port.distance_to(center) + incoming_road_type.total_width() * 0.5 > max_extent:
-		return false
-
-	# Predict the actual approach boundary when the cursor is the end of a
-	# construction operation. This is more accurate than adding only a circular
-	# cap: the tangent-intersection calculation may place the new straight edge
-	# noticeably inboard from the physical endpoint.
-	var prospective_points := PackedVector2Array()
-	if existing_footprint.is_empty():
-		existing_footprint = JunctionMesh.get_footprint_xz(node)
-	if existing_footprint.size() < 3:
-		return false
-	for point in existing_footprint:
-		prospective_points.append(point)
-
 	var half_width: float = incoming_road_type.total_width() * 0.5
-	var candidate_curve: Curve3D = null
-	if approach_origin is Vector3:
-		var origin: Vector3 = approach_origin
-		origin.y = node.position.y
-		var endpoint := Vector3(candidate_port.x, node.position.y, candidate_port.y)
-		if origin.distance_to(endpoint) > 0.1:
-			candidate_curve = Curve3D.new()
-			candidate_curve.add_point(origin)
-			candidate_curve.add_point(endpoint)
-
-	if candidate_curve != null:
-		var length: float = candidate_curve.get_baked_length()
-		# Preview-only conservative depth. Do not rebuild every approach's lane
-		# curves/tangent intersections on each mouse event; the exact boundary is
-		# recalculated once the road is committed and the graph is rebuilt.
-		var preview_depth: float = maxf(2.0, half_width + 1.0)
-		var depth: float = minf(preview_depth, length * 0.40)
-		var end_section: Dictionary = RoadMesh.sample_cross_section(candidate_curve, length, half_width)
-		var boundary_section: Dictionary = RoadMesh.sample_cross_section(
-			candidate_curve, maxf(0.0, length - depth), half_width)
-		prospective_points.append(Vector2(end_section["left"].x, end_section["left"].z))
-		prospective_points.append(Vector2(end_section["right"].x, end_section["right"].z))
-		prospective_points.append(Vector2(boundary_section["left"].x, boundary_section["left"].z))
-		prospective_points.append(Vector2(boundary_section["right"].x, boundary_section["right"].z))
-	else:
-		# At the first endpoint the road direction is not yet known. Use a
-		# conservative endpoint cap; the full extension is checked at the end snap.
-		for sample_index in range(20):
-			var angle: float = TAU * float(sample_index) / 20.0
-			prospective_points.append(candidate_port + Vector2(cos(angle), sin(angle)) * half_width)
-
-	var prospective_hull: PackedVector2Array = Geometry2D.convex_hull(prospective_points)
-	if prospective_hull.size() < 3:
-		return false
-
-	var max_area: float = JUNCTION_FOOTPRINT_AREA_FACTOR * cumulative_width * cumulative_width
-	if RoadOps._polygon_area(prospective_hull) > max_area:
-		return false
-	var bounds: Rect2 = _polygon_bounds(prospective_hull)
-	var max_span: float = clampf(cumulative_width * JUNCTION_PORT_EXTENT_FACTOR, JUNCTION_PORT_EXTENT_MIN, JUNCTION_PORT_EXTENT_MAX)
-	if maxf(bounds.size.x, bounds.size.y) > max_span:
-		return false
-	var min_span: float = maxf(1.0, minf(bounds.size.x, bounds.size.y))
-	if maxf(bounds.size.x, bounds.size.y) / min_span > JUNCTION_MAX_ASPECT_RATIO:
-		return false
-	return true
-
-
-static func _polygon_bounds(polygon: PackedVector2Array) -> Rect2:
-	if polygon.is_empty():
-		return Rect2()
-	var min_point: Vector2 = polygon[0]
-	var max_point: Vector2 = polygon[0]
-	for point in polygon:
-		min_point.x = minf(min_point.x, point.x)
-		min_point.y = minf(min_point.y, point.y)
-		max_point.x = maxf(max_point.x, point.x)
-		max_point.y = maxf(max_point.y, point.y)
-	return Rect2(min_point, max_point - min_point)
+	var center := Vector2(node.position.x, node.position.z)
+	return candidate_port.distance_to(center) + half_width <= max_extent
 
 
 static func _try_guide_snap(raw: Vector3, lane_w: float, snap_to_ticks: bool) -> Variant:

@@ -17,7 +17,7 @@ func _rebuild() -> void:
 	for node in RoadGraph.nodes:
 		if node.segment_ends.size() < 2:
 			continue
-		if node.is_waypoint and not node.forced_junction:
+		if node.is_pure_waypoint():
 			continue
 		if node.is_pass_through():
 			continue

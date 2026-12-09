@@ -2,7 +2,7 @@
 
 ## Junction boundary direction
 
-Tangent-line intersections are measured as signed longitudinal projections on the physical approach axis. The nearest intersection is selected for each outer lane. If the intersection lies ahead of the physical port on the road approach, the straight boundary is placed the configured outward margin beyond it. If it lies behind the port inside the junction, it cannot produce a boundary station on that segment; the approach instead uses the minimum width-based depth. This avoids taking the absolute value of an inward projection, which could trim the road too far along its approach. The resulting trim remains capped by the per-segment trim ratio.
+Tangent-line intersections are measured as signed longitudinal projections from each outer-lane physical port. Infinite tangent lines are retained in both directions, including backward intersections when a physical port lies inside another road. For each outer lane, an intersection on the actual approach segment is preferred; when several lie on that segment, the most inward one is selected. If none lies on the segment, a backward intersection is retained ahead of one beyond the far end. The boundary station is placed a fixed 2 m outward from the selected intersection, away from the junction, with a 2 m geometric minimum and a 40% per-segment trim cap. Longitudinal trim is no longer inflated by half the road width, which was producing overly gentle boundaries at obtuse approaches.
 
 ## Boundary record performance
 
@@ -30,7 +30,12 @@ When a placement click is rejected, RoadBuilder prints the validation reason rec
 
 ## Additional stabilization pass
 
-- Boundary depth now preserves the sign of the outer-lane tangent intersection. An intersection behind the physical port falls back to the minimum road-width-based depth; it is never converted to a large positive trim using `abs()`.
+- Boundary depth retains signed tangent projections and applies the fixed setback outward from the selected intersection. Selection prefers the most inward intersection that actually falls on the target segment.
 - Road spatial caches use explicit invalidation from `setup()`/`rebuild_mesh()` and cheap curve-resource/width checks instead of rebuilding a formatted control-point signature on every cursor or collision query.
-- New segments are attached to their endpoint nodes before their first mesh build, so the mesh is generated once with the final port trims. Existing neighbours are rebuilt only when a real junction/bend boundary can change; pass-through waypoints skip redundant mesh rebuilds.
-- Lane snapping has no endpoint dead zone. Within 2 m of a generated waypoint's lane endpoint, the lane snap wins over the road-centreline split target. The 0.45 m exclusion remains specific to splitting the road centreline.
+- New segments are attached to their endpoint nodes before their first mesh build, so the mesh is generated once with the final port trims. Existing neighbours are rebuilt only when a real junction/bend boundary can change; pure waypoints with coincident physical ports skip redundant mesh rebuilds.
+- Lane snapping has no endpoint dead zone. Near a trimmed junction-lane endpoint, the lane target resolves to its existing logical junction node instead of attempting to split the approach at the patch edge. The 0.45 m exclusion remains specific to splitting the road centreline.
+- Logical junction centers and generated waypoints have dedicated center-snap cores. A junction centre has a compact 1.25 m priority zone; outside that zone, a clearly closer lane connector can win or junction-volume attachment can preserve an offset port.
+- For either endpoint of a new segment, the visible junction patch plus half the incoming road width is treated as a shallow attachment volume (3.5 m vertical tolerance). The cursor position is retained as the physical offset port. Lane-connector arcs are resolved first when they are clearly closer; the volume then wins over ordinary lane/segment splitting. A start endpoint uses an endpoint-cap overlap because its approach direction is not yet known.
+- Offset two-arm nodes are real junctions when their shared physical port is displaced from the logical node centre, even if the two physical endpoints coincide with each other. Only ports aligned with both each other and the logical centre can be hidden as pass-through waypoints.
+- Absorption eligibility includes unmarked degree-two curve-split nodes when their physical ports coincide and their road profiles match. Merged Bezier spans retain their control handles.
+- Offset-port reach remains bounded by cumulative connected road width, but the full incoming road length and preview-hull aspect ratio no longer decide whether an endpoint inside the patch can attach.

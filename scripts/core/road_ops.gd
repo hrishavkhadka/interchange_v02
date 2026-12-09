@@ -632,9 +632,16 @@ static func _segment_is_in_junction_approach_chain(
 
 
 static func _is_absorbable_degree_two_waypoint(node: RoadNode) -> bool:
-	return node != null and node.is_waypoint and not node.forced_junction \
-		and node.segment_ends.size() == 2 and not node.is_entry and not node.is_exit \
-		and node.map_label.is_empty() and node.demand.is_empty()
+	if node == null or node.forced_junction or node.segment_ends.size() != 2:
+		return false
+	if node.is_entry or node.is_exit or not node.map_label.is_empty() or not node.demand.is_empty():
+		return false
+	# Generated interior nodes are normally marked as waypoints. Splitting a
+	# pre-existing curved road can also leave an unmarked degree-two node. It is
+	# safe to absorb either kind when both physical ports meet at the logical
+	# node position. A shared port offset from that position is an intentional
+	# offset junction and must not be flattened into an ordinary road segment.
+	return node.physical_ports_match_node_center()
 
 
 static func _find_absorbable_waypoint_for_split_target(
@@ -675,11 +682,7 @@ static func _find_absorbable_waypoint_for_split_target(
 	var max_local_reach: float = maxf(new_width, existing_width) * 2.0 + 2.0
 	var max_longitudinal: float = JUNCTION_OVERLAP_LENGTH_FACTOR * maxf(new_width, existing_width)
 	for waypoint in [target_segment.start_node, target_segment.end_node]:
-		if waypoint == null or not waypoint.is_waypoint or waypoint.forced_junction:
-			continue
-		if waypoint.segment_ends.size() != 2 or waypoint.is_entry or waypoint.is_exit:
-			continue
-		if not waypoint.map_label.is_empty() or not waypoint.demand.is_empty():
+		if not _is_absorbable_degree_two_waypoint(waypoint):
 			continue
 		if not (waypoint == adjacent_segment.start_node or waypoint == adjacent_segment.end_node):
 			continue
@@ -711,10 +714,21 @@ static func get_absorbable_waypoints(
 	# waypoint before the new segment is registered.
 	if junction_node == null or junction_node.segment_ends.size() < 2 or incoming_curve == null or incoming_road_type == null:
 		return result
-	for waypoint in RoadGraph.nodes:
+	# Only direct neighbours can be absorbed in this pass. After each successful
+	# merge the junction's incident segment list changes, so the next waypoint in
+	# a long split-road chain becomes a direct neighbour on the following pass.
+	for connection in junction_node.segment_ends:
+		var entry: Dictionary = connection
+		var segment_value: Variant = entry.get("segment")
+		if not is_instance_valid(segment_value):
+			continue
+		var segment: RoadSegment = segment_value
+		var at_start: bool = bool(entry.get("is_start", false))
+		var waypoint: RoadNode = segment.end_node if at_start else segment.start_node
 		if is_absorbable_waypoint_for_junction(
 				junction_node, waypoint, incoming_curve, incoming_road_type, incoming_is_start, protected_node):
-			result.append(waypoint)
+			if not result.has(waypoint):
+				result.append(waypoint)
 	return result
 
 
@@ -726,14 +740,10 @@ static func is_absorbable_waypoint_for_junction(
 		return false
 	if junction_node.segment_ends.size() < 2:
 		return false
-	# Only generated degree-two waypoints are eligible. We intentionally do not
-	# require the waypoint to be geometrically straight: Move It shaping may be
-	# discarded when the validated merge is committed.
-	if not waypoint.is_waypoint or waypoint.forced_junction or waypoint.segment_ends.size() != 2:
-		return false
-	if waypoint.is_entry or waypoint.is_exit:
-		return false
-	if not waypoint.map_label.is_empty() or not waypoint.demand.is_empty():
+	# Generated degree-two waypoints and unmarked nodes left by splitting a road
+	# are eligible even when deliberately shaped. The physical ports must still
+	# meet at the node centre; intentional offset two-arm junctions are protected.
+	if not _is_absorbable_degree_two_waypoint(waypoint):
 		return false
 
 	var junction_approach: RoadSegment = null

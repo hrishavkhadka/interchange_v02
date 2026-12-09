@@ -267,9 +267,7 @@ func _do_rebuild() -> void:
 	_rebuild_pillars()
 
 static func _is_pure_waypoint(node: RoadNode) -> bool:
-	if node == null:
-		return false
-	return node.is_waypoint and not node.forced_junction
+	return node != null and node.is_pure_waypoint()
 
 func _ensure_mesh_instance() -> void:
 	if _mesh_instance != null:
