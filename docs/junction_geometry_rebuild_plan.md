@@ -1,6 +1,6 @@
 # Junction Geometry Rebuild — Planning and Implementation Specification
 
-**Status:** Design baseline for incremental implementation. Step 1 and Step 2 are user-verified; Step 3 implementation is prepared for user-side Godot verification.
+**Status:** Design baseline for incremental implementation. Steps 1–3 are user-verified; Step 4A implementation is prepared for Godot verification.
 **Source snapshot used for this plan:** uploaded project snapshot `b06bae647b32a17cc2971dc1306e1ff5b92ef12e`, reconstructed with the Phase 4C and Phase 4D patches discussed in the previous build sessions.
 **Important:** This is a design and execution plan, not a claim that the proposed geometry has already been implemented or runtime-tested.
 
@@ -276,19 +276,35 @@ Each numbered step is a separate review/test milestone. Do not bundle later stag
 
 ### Step 3 — Virtual continuous approach chains
 
-- [Implementation prepared] Build a read-only chain through compatible ordinary degree-two waypoints, deliberately independent of the existing angle-based `is_pass_through()` predicate.
-- [Implementation prepared] Evaluate exact positions/tangents across segment boundaries using Step 2 true 3D arc-length mapping.
-- [Implementation prepared] Preserve source segment direction metadata and provide the native offset-sign correction for reversed traversal.
-- [Tests added] Cover straight and curved multi-segment roads, sharp waypoint bends, reversed segment direction, elevation, profile changes, forced junctions, entry/exit, labelled/demand nodes, physical port discontinuities, and read-only behavior.
+- [User verified] Build a read-only chain through compatible ordinary degree-two waypoints, deliberately independent of the existing angle-based `is_pass_through()` predicate.
+- [User verified] Evaluate exact positions/tangents across segment boundaries using Step 2 true 3D arc-length mapping.
+- [User verified] Preserve source segment direction metadata and provide the native offset-sign correction for reversed traversal.
+- [User verified] Headless tests and in-editor/parser checks passed, covering straight and curved multi-segment roads, sharp waypoint bends, reversed segment direction, elevation, profile changes, forced junctions, entry/exit, labelled/demand nodes, physical port discontinuities, and read-only behavior.
+- [Note] The verbose headless test reports ObjectDB/Resource exit warnings from temporary test fixtures. They are process-local cleanup noise and do not persist into the game or subsequent Godot processes; fixture cleanup can be improved separately.
 - Do not absorb or mutate graph topology.
-- Runtime/parser verification and in-editor spot checks remain the gate before Step 4.
 
 ### Step 4 — Junction interaction detection and membership
 
-- Detect endpoint attachments, same-level intersections/overlaps, angle changes, offset pass-throughs, profile transitions, and entry into existing patches.
-- Exclude grade-separated crossings and same-road waypoint curvature.
-- Keep close independent junctions distinct.
-- Visualize candidate interactions and classification reasons before committing topology changes.
+This stage is split into small read-only substeps before any placement or topology integration.
+
+#### Step 4A — Existing-node and proposed-endpoint topology classification
+
+- [Implementation prepared] Classify an existing node as an ordinary waypoint, continuous connection, direction-change junction, offset-port junction, profile-transition junction, forced/promoted junction, or multi-approach branch junction.
+- [Implementation prepared] Classify a proposed road endpoint explicitly attached to a node as a terminal attachment, continuous connection, direction-change/profile/offset junction, branch junction, or extension of an existing junction.
+- The 15-degree rule is strict: deviation **greater than** 15 degrees forms a direction-change junction; exactly 15 degrees remains a continuation.
+- The angle rule applies only to independent approaches. A compatible ordinary degree-two waypoint is same-road curvature and is not angle-tested.
+- Road-profile compatibility uses the same oriented layout/profile fields as `VirtualRoadPath`: profile id (or display name fallback), direction-normalized lane layout, lane width, speed limit, and slab thickness.
+- [Implementation prepared] Classification is read-only and returns stable classification/reason strings plus useful diagnostics. No existing RoadBuilder placement, RoadGraph, JunctionMesh, or snapping behavior is changed.
+- This substep does not yet detect free-space curve crossings or footprint overlaps.
+
+#### Step 4B — Geometric interaction candidates and junction membership
+
+- Detect prospective road centreline intersections and physical-footprint overlaps with existing segments, while retaining the candidate road/segment identities and candidate positions.
+- Distinguish same-level interaction from grade-separated crossing using the existing 5.0 m clearance policy as the initial project default; evaluate heights at the candidate interaction, not only at segment endpoints.
+- Identify endpoints/road portions entering an existing junction footprint and return the exact target junction node identity.
+- Keep different junctions separate by graph identity and explicit connectivity. Spatial proximity or overlapping broad-phase bounds alone must never merge them.
+- Return all candidates and classification reasons in a read-only diagnostic structure. Do not mutate graph membership, split roads, promote nodes, or change placement decisions in this substep.
+- Add fixed test cases for crossings, near misses, physical overlap, grade separation, existing-junction entry, and two nearby independent junctions.
 
 ### Step 5 — Bounded lane-path intersections and closest pairs
 
@@ -357,11 +373,10 @@ At minimum, every relevant geometry phase must preserve these scenarios:
 
 Do not bury these in implementation literals:
 
-- Exact inclusive/exclusive behavior at the 15-degree angle threshold.
+- Maximum junction radius/extent and finite tangent-extension length.
 - Elevation compatibility tolerance and how sloped crossings are sampled.
 - Physical-overlap threshold that distinguishes a real intersection from mere proximity.
-- Road-type/profile compatibility table (working policy: incompatible profile changes create a transition junction).
-- Maximum junction radius/extent and finite tangent-extension length.
+- Road-type/profile compatibility additions beyond the Step 4A baseline (profile identity, oriented lane layout, lane width, speed limit, and slab thickness).
 - Maximum allowed closest-approach separation for a parallel/non-intersecting lane pair.
 - Boundary setback `D` (2.0 m is the initial default inherited from earlier phases).
 - Minimum usable road length between separate junctions.
@@ -382,4 +397,4 @@ For every implementation step:
 6. Do not proceed to the next step until the user confirms the current test gate.
 7. Create a Git commit only after the step passes. Keep each milestone independently revertible.
 
-The immediate first code step is the isolated offset evaluator. It must not change existing road, lane, junction, or snapping behavior.
+The next implementation checkpoint is Step 4A, the read-only topology classifier. Free-space crossings, physical overlap, existing-patch entry, and junction-to-junction membership remain in Step 4B and must not be integrated into placement until those candidate classifications are independently tested.
