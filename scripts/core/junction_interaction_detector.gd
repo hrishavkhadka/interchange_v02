@@ -181,11 +181,34 @@ static func _get_valid_connections(node: RoadNode) -> Array[Dictionary]:
 static func _outward_direction(segment: RoadSegment, is_start: bool) -> Vector3:
 	if segment == null or segment.curve == null or segment.curve.point_count < 2:
 		return Vector3.ZERO
-	var direction: Vector3 = segment.get_endpoint_outward_tangent(is_start)
-	direction.y = 0.0
-	if direction.length_squared() <= DIRECTION_EPSILON_SQUARED:
+
+	# Read the endpoint handle directly before asking CurveMath for a fallback.
+	# In particular, do not call RoadSegment.get_endpoint_outward_tangent() here:
+	# its fallback uses Curve3D.get_baked_length(), which can emit an engine
+	# "target vector can't be zero" error for a fully degenerate test/edit curve.
+	var curve: Curve3D = segment.curve
+	var last_index: int = curve.point_count - 1
+	var endpoint_handle: Vector3 = curve.get_point_out(0) if is_start \
+			else curve.get_point_in(last_index)
+	endpoint_handle.y = 0.0
+	if endpoint_handle.length_squared() > DIRECTION_EPSILON_SQUARED:
+		return endpoint_handle.normalized()
+
+	var length: float = CurveMath.get_arc_length(curve)
+	if length <= 0.0001:
 		return Vector3.ZERO
-	return direction.normalized()
+	var sample_distance: float = minf(0.1, length * 0.5)
+	var native_distance: float = sample_distance if is_start else length - sample_distance
+	var sample: Dictionary = CurveMath.sample_at_distance(curve, native_distance)
+	if not bool(sample.get("valid", false)):
+		return Vector3.ZERO
+	var derivative: Vector3 = sample["derivative"]
+	if not is_start:
+		derivative = -derivative
+	derivative.y = 0.0
+	if derivative.length_squared() <= DIRECTION_EPSILON_SQUARED:
+		return Vector3.ZERO
+	return derivative.normalized()
 
 
 static func _candidate_outward_direction(curve: Curve3D, is_start: bool) -> Vector3:

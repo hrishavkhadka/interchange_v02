@@ -1,6 +1,6 @@
 # Junction Geometry Rebuild — Planning and Implementation Specification
 
-**Status:** Design baseline for incremental implementation. Steps 1–3 are user-verified; Step 4A implementation is prepared for Godot verification.
+**Status:** Steps 1–3 and Step 4A are user-verified. Step 4B1 (centreline crossings and local elevation classification) is prepared for verification.
 **Source snapshot used for this plan:** uploaded project snapshot `b06bae647b32a17cc2971dc1306e1ff5b92ef12e`, reconstructed with the Phase 4C and Phase 4D patches discussed in the previous build sessions.
 **Important:** This is a design and execution plan, not a claim that the proposed geometry has already been implemented or runtime-tested.
 
@@ -289,22 +289,36 @@ This stage is split into small read-only substeps before any placement or topolo
 
 #### Step 4A — Existing-node and proposed-endpoint topology classification
 
-- [Implementation prepared] Classify an existing node as an ordinary waypoint, continuous connection, direction-change junction, offset-port junction, profile-transition junction, forced/promoted junction, or multi-approach branch junction.
-- [Implementation prepared] Classify a proposed road endpoint explicitly attached to a node as a terminal attachment, continuous connection, direction-change/profile/offset junction, branch junction, or extension of an existing junction.
+- [User verified] Classify an existing node as an ordinary waypoint, continuous connection, direction-change junction, offset-port junction, profile-transition junction, forced/promoted junction, or multi-approach branch junction.
+- [User verified] Classify a proposed road endpoint explicitly attached to a node as a terminal attachment, continuous connection, direction-change/profile/offset junction, branch junction, or extension of an existing junction.
 - The 15-degree rule is strict: deviation **greater than** 15 degrees forms a direction-change junction; exactly 15 degrees remains a continuation.
 - The angle rule applies only to independent approaches. A compatible ordinary degree-two waypoint is same-road curvature and is not angle-tested.
 - Road-profile compatibility uses the same oriented layout/profile fields as `VirtualRoadPath`: profile id (or display name fallback), direction-normalized lane layout, lane width, speed limit, and slab thickness.
-- [Implementation prepared] Classification is read-only and returns stable classification/reason strings plus useful diagnostics. No existing RoadBuilder placement, RoadGraph, JunctionMesh, or snapping behavior is changed.
+- [User verified] Classification is read-only and returns stable classification/reason strings plus useful diagnostics. No existing RoadBuilder placement, RoadGraph, JunctionMesh, or snapping behavior is changed.
 - This substep does not yet detect free-space curve crossings or footprint overlaps.
 
 #### Step 4B — Geometric interaction candidates and junction membership
 
-- Detect prospective road centreline intersections and physical-footprint overlaps with existing segments, while retaining the candidate road/segment identities and candidate positions.
-- Distinguish same-level interaction from grade-separated crossing using the existing 5.0 m clearance policy as the initial project default; evaluate heights at the candidate interaction, not only at segment endpoints.
-- Identify endpoints/road portions entering an existing junction footprint and return the exact target junction node identity.
+Implement this in independent read-only gates:
+
+**Step 4B1 — Centreline crossings and local elevation classification**
+- [Implementation prepared] Detect projected centreline intersections between a proposed Curve3D and supplied existing RoadSegments. Use a coarse distance-spaced polyline only to find candidate intervals, then refine the intersection against the original Bezier curves with a bounded numerical solve.
+- Retain every distinct crossing with both 3D points, both arc-length stations, source Bezier span/parameter, residual, and existing segment identity.
+- Use the existing 5.0 m clearance policy at the refined crossing location: clearance >= 5.0 m is reported as grade-separated (not a junction candidate); less than 5.0 m is a same-level crossing candidate.
+- Do not treat parallel/nearby paths as centreline crossings in this gate. Collinear overlap and physical footprint overlap are handled in Step 4B2.
+- This gate is read-only and does not split roads, create graph nodes, promote junctions, or alter placement decisions.
+
+**Step 4B2 — Physical road-footprint overlap**
+- Detect polygonal footprint overlap beyond centreline crossings, retain overlap area/regions, and evaluate elevation at points inside the overlap.
+- Ignore boundary-touching numerical slivers and distinguish real overlap from close parallel near misses.
+- Return overlap candidates without deciding placement approval or mutating topology.
+
+**Step 4B3 — Existing-junction entry and nearby-junction separation**
+- Identify proposed endpoints/road portions entering an existing junction attachment footprint and return the exact target junction node identity.
 - Keep different junctions separate by graph identity and explicit connectivity. Spatial proximity or overlapping broad-phase bounds alone must never merge them.
-- Return all candidates and classification reasons in a read-only diagnostic structure. Do not mutate graph membership, split roads, promote nodes, or change placement decisions in this substep.
-- Add fixed test cases for crossings, near misses, physical overlap, grade separation, existing-junction entry, and two nearby independent junctions.
+- Return candidate relationships/reasons in read-only diagnostics. Merging/extension decisions remain a later membership/materialization stage.
+
+Add fixed tests for crossings, near misses, physical overlap, grade separation, existing-junction entry, and two nearby independent junctions across the relevant gates.
 
 ### Step 5 — Bounded lane-path intersections and closest pairs
 

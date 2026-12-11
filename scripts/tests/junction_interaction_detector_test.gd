@@ -183,6 +183,10 @@ func _test_attachment_to_waypoint_and_existing_junction() -> void:
 	var unresolved_type: RoadType = _new_type("FB", "urban")
 	_add_segment(unresolved_node, _new_node(unresolved_node.position), unresolved_node.position, unresolved_node.position, unresolved_type)
 	_add_segment(_new_node(unresolved_node.position), unresolved_node, unresolved_node.position, unresolved_node.position, unresolved_type)
+	var unresolved_node_result: Dictionary = Detector.classify_node(unresolved_node)
+	_expect(
+		str(unresolved_node_result.get("classification", "")) == "indeterminate",
+		"zero-length existing approaches remain indeterminate without engine tangent baking")
 	var unresolved_curve: Curve3D = _make_line_curve(unresolved_node.position, unresolved_node.position + Vector3(10.0, 0.0, 0.0))
 	var unresolved_result: Dictionary = Detector.classify_proposed_attachment(
 		unresolved_node, unresolved_curve, _new_type("FB", "urban"), true)

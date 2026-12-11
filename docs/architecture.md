@@ -78,6 +78,12 @@ Long roads are split into multiple `RoadSegment`s at waypoints (every 30 lane-wi
 
 ---
 
+### Junction interaction calculation (incremental rebuild)
+
+`JunctionInteractionDetector` classifies existing graph nodes and explicit proposed endpoint attachments without mutating topology. It uses independent-approach direction deviation (15°) only for independent connections, not ordinary waypoints in the same continuous road.
+
+`RoadGeometricInteractionDetector` is a read-only geometric candidate layer. Its first gate (`detect_centerline_interactions`) detects projected intersections between a candidate centreline and supplied existing `RoadSegment` curves. Coarse baked chords locate candidate intervals only; accepted crossings are refined against the original cubic curves using `CurveMath`. Each candidate retains both 3D curve points, arc-length stations, Bezier span/parameter, residual, vertical separation and the existing segment reference/UID. The existing 5.0 m vertical-clearance policy classifies grade-separated projected crossings as non-junction candidates. Physical footprint overlap and existing-junction entry are separate later gates and are not handled by this first method.
+
 ## 3. Lane Graph
 
 ### `LaneGraph` (autoload) — `scripts/sim/lane_graph.gd`

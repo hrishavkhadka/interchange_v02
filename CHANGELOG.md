@@ -1,3 +1,14 @@
+## 2026-12-11 — Junction Geometry Rebuild — Step 4B1 (Centreline interaction candidates)
+**Commit:** pending user verification
+**Files:** `scripts/core/junction_interaction_detector.gd`, `scripts/core/road_geometric_interaction_detector.gd`, `scripts/tests/junction_interaction_detector_test.gd`, `scripts/tests/road_geometric_interaction_detector_test.gd`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`
+**Why:** Establish geometric road-interaction candidates before lane-offset intersections or junction construction, while keeping the calculation read-only.
+**What:**
+- Replaced the Step 4A segment-tangent fallback with safe `CurveMath` evaluation so zero-length fixture curves remain indeterminate without triggering Godot's zero-target-vector engine warning.
+- Added coarse centreline crossing candidate detection with Bezier-curve refinement, distinct-crossing de-duplication, both source identities/stations, and local vertical-separation classification.
+- Kept collinear/parallel near misses, physical footprint overlap, and existing-junction entry out of this substep for separate verification gates.
+**Tested:** Patch application and source-level numerical checks only; Godot headless and in-editor tests are pending user verification.
+**Follow-ups:** Step 4B2 physical footprint overlap, then Step 4B3 existing-junction entry and nearby-junction separation.
+
 # Changelog
 
 Append-only log of every phase commit. **Newest entries at the top.**
