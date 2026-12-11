@@ -241,6 +241,14 @@ TODO — purpose unclear from filename alone; fill in when touched.
 - `out_handle(P0) = 2/3 * (C - P0)`
 - `in_handle(P2) = 2/3 * (C - P2)`
 
+### `VirtualRoadPath` — `scripts/core/virtual_road_path.gd`
+
+- `build(first_segment, from_is_start, max_segments)` — Creates a read-only virtual path beginning at a selected physical segment endpoint and follows away from it through compatible ordinary degree-two waypoints.
+- `sample_at_distance(distance)` — Samples exact source geometry using true 3D arc length; returns position, path-oriented tangent, owning segment, native segment distance, cubic span index, and Bezier parameter. It labels the source Bezier derivative explicitly as `source_parameter_derivative` (it is not a derivative with respect to the whole path station).
+- Chain eligibility is independent of `RoadNode.is_pass_through()`'s angle threshold. A normal waypoint can preserve a sharp same-road bend; topology flags, endpoint registration/physical alignment, and direction-normalized road-profile compatibility determine whether chaining continues.
+- Reversed source segments are evaluated in virtual travel direction. `native_lateral_offset_sign` indicates whether a later offset evaluator must invert the path-relative lateral offset.
+- This class never mutates nodes, segments, curves, or graph membership. A built instance is a snapshot and must be rebuilt after source geometry/topology edits. It is calculation geometry only; rendered `Curve3D`/mesh representations remain unchanged.
+
 ### `RoadOps` — `scripts/core/road_ops.gd`
 
 - `find_segment_under_point(pos) -> Variant` — cursor hit test. Projects to `Curve3D` via `_get_closest_point_on_curve`.

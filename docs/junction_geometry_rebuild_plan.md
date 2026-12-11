@@ -1,6 +1,6 @@
 # Junction Geometry Rebuild — Planning and Implementation Specification
 
-**Status:** Design baseline for incremental implementation.
+**Status:** Design baseline for incremental implementation. Step 1 and Step 2 are user-verified; Step 3 implementation is prepared for user-side Godot verification.
 **Source snapshot used for this plan:** uploaded project snapshot `b06bae647b32a17cc2971dc1306e1ff5b92ef12e`, reconstructed with the Phase 4C and Phase 4D patches discussed in the previous build sessions.
 **Important:** This is a design and execution plan, not a claim that the proposed geometry has already been implemented or runtime-tested.
 
@@ -28,7 +28,7 @@ These are observations from the uploaded project snapshot plus the discussed Pha
 - The current parallel fallback constructs a virtual point using a width-scaled flare (`PARALLEL_BOUNDARY_FLARE_FACTOR = 1.25`). That can make a straight-through offset patch too long. The planned closest-pair candidate must replace this heuristic rather than merely retune its multiplier.
 - Current per-port trim is capped at 40% of one segment. This prevents the agreed boundary station from naturally traversing a chain of compatible segments and must be reconsidered when chain-based boundary stations are implemented.
 - `JunctionMesh` derives a convex hull from endpoint and trimmed cross-sections, then fills it with a centroid triangle fan. This is not a true concave/compound junction perimeter.
-- `CurveMath.slice()` estimates new endpoint tangents from baked samples and rebuilds a cubic with handles equal to one-third of the slice length. It is not exact De Casteljau subdivision, so splitting can alter curvature.
+- Step 2 replaces the approximate slicer with true 3D arc-length mapping and exact De Casteljau subdivision across all intersected source spans. The user reports that Step 2 headless and in-editor checks passed; the geometry foundation is now verified in the project.
 - `LaneGraph._make_transition()` creates a cubic with the same `distance / 3` handle length at both ends, then samples it into a point-only `Curve3D`. Connector-handle quality is a later stage, after boundaries are trustworthy.
 - `RoadNode.is_pass_through()` currently uses an outward-direction angle threshold of 150 degrees (up to 30 degrees deviation from straight). The proposed 15-degree junction-formation criterion is a new classification policy and must be implemented deliberately, without applying it between segments of the same continuous road.
 
@@ -130,13 +130,17 @@ The visible lane may remain trimmed at its junction boundary. Calculation geomet
 
 ### 4.3 Virtual chaining through waypoints
 
-Compatible degree-two pass-through segments should be treated as one virtual continuous approach. The chain preserves each segment's actual Bezier geometry and parameter range. A chain stops at a real junction, forced junction, entry/exit, road-profile transition, incompatible lane configuration, or incompatible elevation/profile boundary.
+Compatible degree-two ordinary waypoint segments should be treated as one virtual continuous approach. The chain preserves each segment's actual Bezier geometry and parameter range. A chain stops at a real junction, forced/auto-promoted junction, entry/exit, labelled or demand node, road-profile transition, incompatible oriented lane configuration, invalid endpoint registration, or incompatible physical/elevation port boundary.
 
-A straight-through road with several waypoints can therefore supply offset geometry beyond the first segment adjacent to the junction. Curved chains are also supported; their local tangent changes naturally as the chain advances.
+An eligible chain waypoint must be explicitly marked as a waypoint, have exactly two registered segment ends, remain unforced and unlabelled, have no entry/exit or demand role, and have physical ports aligned with each other and the logical waypoint centre. The chain builder must **not** use `RoadNode.is_pass_through()` as its eligibility test: that method also applies a straightness-angle cutoff, which would incorrectly stop a curved same-road path at a sharp bend. Geometry continuity is determined by topology/profile/port compatibility, not by the bend angle at an ordinary waypoint.
+
+The chain is built read-only from a chosen physical endpoint and traverses away from that endpoint. Each entry stores its source segment, native traversal direction, true 3D arc-length interval, and cumulative path station. Sampling at a station returns the exact source-segment position and a tangent oriented in virtual-path travel direction. At an internal waypoint station, sampling is right-continuous and selects the next segment; the final path station selects the final endpoint. For a reversed source segment, the native curve distance and tangent are reversed, and the right-offset sign is inverted for future lane-offset evaluation.
+
+A straight-through road with several waypoints can therefore supply offset geometry beyond the first segment adjacent to the junction. Curved chains are also supported; their local tangent changes naturally as the chain advances. The chain does not smooth a genuine tangent discontinuity, absorb waypoints, alter graph connections, reverse source curves, or replace rendering geometry.
 
 ### 4.4 Exact curve preservation
 
-The current `CurveMath.slice()` reconstructs a new cubic from sampled endpoints and estimated tangents; it is not an exact De Casteljau subdivision. This can change a curve when roads are split. Exact cubic subdivision and distance-to-parameter conversion must be implemented and verified in a separate step before any new virtual-chain or absorption logic relies on it.
+Step 2 completed this prerequisite: `CurveMath.slice()` now uses true 3D arc-length mapping and exact De Casteljau subdivision, including slices that cross multiple source spans. The user has confirmed the console tests and in-editor split/save-load checks passed. Virtual chains can therefore retain each original source segment and sample it without refitting or altering its geometry.
 
 ## 5. Lane-path candidate generation
 
@@ -266,16 +270,18 @@ Each numbered step is a separate review/test milestone. Do not bundle later stag
 
 ### Step 2 — Exact cubic subdivision and parameter/arc-length mapping
 
-- Replace the approximate `CurveMath.slice()` implementation only after tests cover exact De Casteljau subdivision.
-- Verify sliced segments reproduce the original curve at many sample parameters and preserve endpoint tangents/handles.
-- Verify road splits and save/load remain shape-preserving.
+- [User verified] Replace the approximate `CurveMath.slice()` with true 3D arc-length mapping and exact De Casteljau subdivision.
+- [User verified] Sliced segments reproduce original single- and multi-span curves and preserve endpoint tangents/handles.
+- [User verified] Road splits and save/load remain shape-preserving in the user's Godot 4.7 project.
 
 ### Step 3 — Virtual continuous approach chains
 
-- Build a read-only chain through compatible pass-through waypoints.
-- Evaluate positions/tangents across segment boundaries.
-- Test straight and curved multi-segment roads, reversed segment direction, elevation, and profile-change stopping conditions.
+- [Implementation prepared] Build a read-only chain through compatible ordinary degree-two waypoints, deliberately independent of the existing angle-based `is_pass_through()` predicate.
+- [Implementation prepared] Evaluate exact positions/tangents across segment boundaries using Step 2 true 3D arc-length mapping.
+- [Implementation prepared] Preserve source segment direction metadata and provide the native offset-sign correction for reversed traversal.
+- [Tests added] Cover straight and curved multi-segment roads, sharp waypoint bends, reversed segment direction, elevation, profile changes, forced junctions, entry/exit, labelled/demand nodes, physical port discontinuities, and read-only behavior.
 - Do not absorb or mutate graph topology.
+- Runtime/parser verification and in-editor spot checks remain the gate before Step 4.
 
 ### Step 4 — Junction interaction detection and membership
 

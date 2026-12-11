@@ -94,7 +94,7 @@ Known traps. Read this before touching a subsystem. Add an entry whenever a bug 
 **Fix:** `CurveMath.slice()` now maps true 3D arc length to span parameters by numerical integration, then performs exact De Casteljau subdivision on each intersected cubic span. RoadBuilder derives intermediate graph nodes from the exact sliced endpoints. Use `CurveMath.get_arc_length()` for slicing distances; do not pass `Curve3D.get_baked_length()` offsets directly.
 **Detected in:** Junction Geometry Rebuild — Step 2
 **Files:** `scripts/core/curve_math.gd`, `scripts/build/road_builder.gd`
-**Status:** implementation prepared; Godot runtime verification pending
+**Status:** user-verified in Godot 4.7 (headless tests and in-editor checks passed)
 
 ## RoadBuilder — Curve spiked ("nipple") when snapped
 **Cause:** A handle realignment hack was stretching handles after the curve was built, causing the curve to fold over itself.
@@ -172,3 +172,11 @@ Known traps. Read this before touching a subsystem. Add an entry whenever a bug 
 **Detected in:** Phase 6
 **Files:** `scripts/build/road_builder.gd`
 **Status:** fixed
+
+
+## VirtualRoadPath — Do not use the angle-based pass-through predicate for same-road geometry chaining
+**Cause:** `RoadNode.is_pass_through()` includes a straightness threshold (150 degrees between outward-facing directions). Applying that predicate to virtual approach chaining would incorrectly stop a continuous curved road at a sharp ordinary waypoint, conflating road curvature with junction formation.
+**Fix:** `VirtualRoadPath` checks ordinary-waypoint identity/flags, degree two, physical-port alignment, and direction-normalized road-profile compatibility. It intentionally does not impose an angle cutoff.
+**Detected in:** Junction Geometry Rebuild — Step 3
+**Files:** `scripts/core/virtual_road_path.gd`, `scripts/core/road_node.gd`
+**Status:** implementation prepared; Godot runtime verification pending
