@@ -1,0 +1,379 @@
+# Junction Geometry Rebuild — Planning and Implementation Specification
+
+**Status:** Design baseline for incremental implementation.
+**Source snapshot used for this plan:** uploaded project snapshot `b06bae647b32a17cc2971dc1306e1ff5b92ef12e`, reconstructed with the Phase 4C and Phase 4D patches discussed in the previous build sessions.
+**Important:** This is a design and execution plan, not a claim that the proposed geometry has already been implemented or runtime-tested.
+
+## 1. Objective
+
+Replace the current fragile, sample-driven junction calculations with a consistent geometry layer that can answer, independently of rendering:
+
+- whether roads form a junction and which approaches belong to it;
+- where each lane's mathematical offset path is;
+- where incoming and outgoing lane paths intersect or come closest;
+- where each approach's junction boundary should be placed;
+- how junction boundaries and lane connectors should be constructed;
+- whether nearby junctions are distinct, connected, or must be merged.
+
+The implementation must be incremental. Each step must have a narrow scope, deterministic tests, visible diagnostics where geometry is involved, and an explicit pass/fail gate before the next step begins.
+
+## 1.1 Current source observations (reconstructed Phase 4D tree)
+
+These are observations from the uploaded project snapshot plus the discussed Phase 4C/4D patches, not assumptions about any unuploaded local edits:
+
+- `LaneBuilder.build_lane_curve()` samples the centreline by baked distance, approximately one sample every 2 m, estimates the horizontal tangent with a `DELTA` of 0.2 m, shifts the samples laterally, and stores the result as a point-only `Curve3D`.
+- `RoadMesh` similarly builds road-side surfaces from sampled cross-sections (approximately 2 m spacing, with a minimum sample count). This visual sampling can remain initially.
+- `JunctionBoundaryCalculator` currently reduces each approach/entry-exit role to its extreme lane records. It estimates each lane tangent from the physical endpoint and a sample about 0.35 m inward; it does not evaluate all lane pairs over continuous multi-segment approach paths.
+- The current boundary selector chooses the smallest positive station among intersections on the segment (the candidate nearest the junction-side edge), not the furthest-inside candidate now specified in Section 7. The current outside-segment choice is based on the absolute projected station.
+- The current parallel fallback constructs a virtual point using a width-scaled flare (`PARALLEL_BOUNDARY_FLARE_FACTOR = 1.25`). That can make a straight-through offset patch too long. The planned closest-pair candidate must replace this heuristic rather than merely retune its multiplier.
+- Current per-port trim is capped at 40% of one segment. This prevents the agreed boundary station from naturally traversing a chain of compatible segments and must be reconsidered when chain-based boundary stations are implemented.
+- `JunctionMesh` derives a convex hull from endpoint and trimmed cross-sections, then fills it with a centroid triangle fan. This is not a true concave/compound junction perimeter.
+- `CurveMath.slice()` estimates new endpoint tangents from baked samples and rebuilds a cubic with handles equal to one-third of the slice length. It is not exact De Casteljau subdivision, so splitting can alter curvature.
+- `LaneGraph._make_transition()` creates a cubic with the same `distance / 3` handle length at both ends, then samples it into a point-only `Curve3D`. Connector-handle quality is a later stage, after boundaries are trustworthy.
+- `RoadNode.is_pass_through()` currently uses an outward-direction angle threshold of 150 degrees (up to 30 degrees deviation from straight). The proposed 15-degree junction-formation criterion is a new classification policy and must be implemented deliberately, without applying it between segments of the same continuous road.
+
+## 2. Guiding architectural decisions
+
+### 2.1 Separate topology, calculation geometry, and rendering geometry
+
+Use three distinct layers:
+
+1. **Road topology:** `RoadGraph`, `RoadNode`, and `RoadSegment` describe connectivity and road ownership.
+2. **Calculation geometry:** mathematical Bezier evaluation, lane-offset functions, virtual approach chains, tangent extensions, intersections, closest approaches, and boundary stations.
+3. **Rendering geometry:** the existing multipoint `Curve3D` data, mesh vertices, UVs, lane surfaces, and junction triangles.
+
+The calculation layer must not depend on the density of the rendered polyline. Rendering may continue to use sampled points and triangles; it must consume geometry decisions produced by the calculation layer.
+
+### 2.2 Do not fit offset Beziers as the source of truth
+
+A constant offset of a cubic Bezier is generally not another exact cubic Bezier. We will therefore evaluate offsets directly from the original centreline cubic and its derivatives. We do **not** need adaptive Bezier approximations for offset calculations.
+
+For a centreline `C(t)` in the horizontal XZ plane:
+
+- `T(t)` is its normalized horizontal tangent;
+- `R(t) = T(t) × UP` is the right-hand unit normal, matching the existing lane-offset sign convention;
+- `d` is the signed lateral lane/edge offset;
+- `O_d(t) = C(t) + d R(t)` is the offset position, with the centreline's Y value retained.
+
+The offset derivative is calculated analytically by differentiating the normalized tangent and normal. This supplies an accurate offset tangent without estimating it from two baked samples. A degenerate horizontal tangent or offset cusp must be reported as invalid rather than silently inventing a direction.
+
+### 2.3 Preserve the existing visual representation initially
+
+Do not rewrite road mesh generation, textures, or lane visual tessellation as part of the first geometry work. Keep their multipoint representation until the calculation layer is independently tested. Later visual changes should be driven by a demonstrated need, not bundled into the mathematical rewrite.
+
+### 2.4 No topology mutation just to obtain geometry
+
+Use virtual chaining of compatible road segments through ordinary waypoints to evaluate a continuous approach. Do not absorb waypoints merely to make an intersection calculation possible. Absorption is a later topology/materialization operation, performed only when the calculated junction boundary actually consumes a waypoint or when the graph needs a structural simplification.
+
+## 3. Junction detection and membership
+
+Junction detection must happen before lane-pair intersection and boundary calculations. It determines the interaction being calculated and prevents two nearby but unrelated intersections from being treated as one.
+
+### 3.1 Potential interaction types
+
+When a road is placed or edited, search for nearby graph geometry and identify these candidate interactions:
+
+1. **Explicit endpoint attachment:** a new endpoint attaches to an existing endpoint, waypoint, or junction port.
+2. **Same-level centreline intersection:** the new road crosses or intersects an existing road away from an endpoint.
+3. **Same-level physical footprint overlap:** the road surfaces overlap sufficiently to represent a real connection or collision.
+4. **Directional change between independent approaches:** the deviation from a straight-through continuation exceeds the junction angle threshold.
+5. **Offset pass-through:** two nominally straight, same-type approaches share a logical connection but their physical ports, road edges, or lane positions do not align within continuity tolerances.
+6. **Road-profile/type transition:** connected approaches have incompatible road types, lane layouts, lane widths, or other profile properties. Working policy: treat this as a junction/transition region even if the centreline directions align; confirm the exact compatibility rules before implementation.
+7. **Existing-junction entry:** a new endpoint or road footprint enters an existing junction's permitted attachment region. This should extend that junction, not create an unrelated nearby one.
+
+Being close to another road is not, by itself, enough to create a junction.
+
+### 3.2 Angle convention
+
+Measure the angle between the two **outward-facing approach directions** at their interaction. Opposing vectors represent a straight-through continuation. Define:
+
+`deviation_from_straight = 180 degrees - angle_between_outward_vectors`
+
+The proposed initial threshold is **15 degrees**: an independent-approach connection with a deviation greater than this is junction-forming. This must not be applied between consecutive segments of the same continuous road through an ordinary waypoint. The value should be a named setting, not a hidden literal.
+
+### 3.3 Elevation compatibility
+
+Perform horizontal interaction detection in XZ, but validate elevation at the actual candidate interaction location before creating a junction. A bridge/underpass crossing must not connect merely because its top-down footprints overlap. The exact allowable vertical difference and how to evaluate sloped approaches at the interaction point remain configuration decisions to finalize before this stage is integrated.
+
+### 3.4 Junction membership
+
+A road approach belongs to a junction when it has an explicit graph attachment to that junction, or when a valid same-level road interaction has been committed into that junction. A junction owns its logical reference position, connected approaches/ports, calculated boundary stations, patch, and lane connections.
+
+A road segment may have different junction memberships at its two endpoints. Membership must therefore be associated with a segment endpoint/approach (and, where needed, a segment interval), not globally assigned to the whole segment.
+
+### 3.5 Keep nearby junctions separate
+
+Do not group junctions merely because their centres or tentative boundary polygons are close. Keep two junctions separate when a real road section or independent network connection exists between them. Do not merge them solely because their generated patches overlap.
+
+Merge two junction entities only when same-level connectivity and the actual physical interaction area demonstrate that they are one continuous intersection, with no meaningful road section separating them. Where two distinct junctions are close, constrain their boundary extents so that a usable connecting road section remains. The minimum usable section length and exact merge test are still to be selected.
+
+## 4. Continuous approach and lane-offset geometry
+
+### 4.1 Single-segment offset evaluation
+
+A `RoadSegment` stores a `Curve3D`. Each adjacent pair of Curve3D control points defines a cubic span:
+
+- `P0`: first point position;
+- `P1`: first point plus its outgoing handle;
+- `P3`: next point position;
+- `P2`: next point plus its incoming handle.
+
+Evaluate the cubic position, first derivative, and second derivative at parameter `t`. Calculate the horizontal offset and its derivative from those values. Lane and road-edge offsets use the same evaluator with different signed lateral distances.
+
+### 4.2 Lane paths at junction ports
+
+For each road approach, generate the mathematical offset path for every lane that participates in an incoming or outgoing movement. Use the untrimmed source centreline and lane offset, not the rendered/truncated lane polyline.
+
+Where a lane's physical segment ends at the junction, continue its offset path into the junction using the tangent of the mathematical offset at that physical port. The continuation is finite and bounded by the maximum junction search/attachment extent; it is not an infinite line.
+
+The visible lane may remain trimmed at its junction boundary. Calculation geometry must remain independent of that trim to avoid circular boundary calculations.
+
+### 4.3 Virtual chaining through waypoints
+
+Compatible degree-two pass-through segments should be treated as one virtual continuous approach. The chain preserves each segment's actual Bezier geometry and parameter range. A chain stops at a real junction, forced junction, entry/exit, road-profile transition, incompatible lane configuration, or incompatible elevation/profile boundary.
+
+A straight-through road with several waypoints can therefore supply offset geometry beyond the first segment adjacent to the junction. Curved chains are also supported; their local tangent changes naturally as the chain advances.
+
+### 4.4 Exact curve preservation
+
+The current `CurveMath.slice()` reconstructs a new cubic from sampled endpoints and estimated tangents; it is not an exact De Casteljau subdivision. This can change a curve when roads are split. Exact cubic subdivision and distance-to-parameter conversion must be implemented and verified in a separate step before any new virtual-chain or absorption logic relies on it.
+
+## 5. Lane-path candidate generation
+
+For each junction, enumerate the incoming lane paths and outgoing lane paths belonging to different approaches. Preserve approach, segment, endpoint, lane index, travel direction, and candidate-type metadata for every result.
+
+Candidate geometry types:
+
+1. **Offset-curve / offset-curve intersection:** both paths are defined by their source cubic offsets.
+2. **Offset-curve / tangent intersection:** one lane path has reached its physical port and is continued by its endpoint tangent.
+3. **Tangent / tangent intersection:** both paths are in their finite tangent continuations.
+4. **Bounded closest approach:** used when paths do not intersect, especially for parallel or nearly parallel offsets.
+
+Do not restrict the calculation to only the two outermost lanes. The agreed direction is to consider all relevant incoming/outgoing lane pairs; if later profiling shows this is excessive, optimize the candidate enumeration without changing its geometric meaning.
+
+## 6. Bounded intersections and non-intersecting paths
+
+### 6.1 Bounded solve, not infinite intersection followed by clipping
+
+All curve and tangent searches operate within a finite region around the logical junction and within finite approach-chain/tangent limits. Do not calculate a remote or infinite intersection and then drag it back into the junction.
+
+For curve/curve intersections, use a staged numerical method: coarse bounded interval subdivision, candidate interval detection, then numerical refinement and residual validation. Retain multiple valid intersections with their parameters. For curve/line and line/line, use their corresponding bounded solvers.
+
+Every candidate must pass:
+
+- parameter/extension bounds;
+- geometric residual tolerance;
+- elevation compatibility;
+- maximum junction extent;
+- approach ownership checks.
+
+### 6.2 Parallel and non-intersecting paths
+
+Parallel tangent lines have no finite intersection. Do not fabricate a distant intersection or apply an arbitrary width-scaled flare as though it were real. Calculate a bounded closest pair of points instead and retain both points, their separation, and the fact that this is a closest-approach candidate.
+
+For curved paths that do not intersect, use the bounded closest-pair calculation only where it is meaningful to the relevant approaches. The exact rule for selecting the representative closest pair (junction-centre reference, approach direction, and maximum separation) must be finalized in the intersection-design step.
+
+A missing intersection for one lane pair does not automatically invalidate the whole junction. Reject or restrict placement only when a required approach/boundary cannot be constructed within the allowed region or when the resulting geometry violates the junction limits.
+
+## 7. Boundary candidate selection and placement
+
+This section records the agreed selection rule. It replaces the current implementation's “nearest-to-port” selection where that differs.
+
+### 7.1 Coordinate for each approach
+
+For each physical approach port, define an outward coordinate along its continuous approach path:
+
+- station `s = 0` is the physical road-end cross-section at the junction;
+- positive `s` travels away from the junction and into the road;
+- negative `s` travels into the junction along the finite tangent continuation.
+
+Project each candidate onto the **road-centreline approach tangent/path** for station selection. Keep the original two-dimensional candidate point and its lateral/perpendicular residual as separate data.
+
+### 7.2 Select one reference candidate per segment/approach
+
+1. If one or more valid candidates project inside the physical target segment, choose the candidate **furthest inside that segment** (the greatest positive station measured from the junction-side physical end).
+2. If no valid candidate lies inside the physical segment, project its station onto the centreline tangent and choose the candidate with the smallest longitudinal distance to the physical segment interval `[0, segment_length]` (distance to the junction-side edge for a negative station, or to the far edge for a station beyond the segment). If tied, choose the smaller perpendicular/lateral residual.
+3. Actual intersections and closest-approach fallbacks remain distinguishable. The implementation must not silently treat a closest pair as a true intersection.
+4. Candidate selection is per approach/segment; one side's candidate must not be reused as though it were the other side's physical boundary point.
+
+### 7.3 Place the boundary
+
+Starting from the selected reference station, move **outward from the junction and into the road** by a fixed setback distance `D` along the continuous approach chain (finite tangent → current segment → subsequent compatible segments as needed). Evaluate the actual centreline/offset path at that resulting station and construct the boundary cross-section using its local tangent and road width.
+
+The previous Phase 4A/4C/4D value of 2.0 m is the initial proposed default for `D`, not an unchangeable constant. It must be validated in the debug overlay and made configurable. Do not retain the old 40%-of-one-segment cap as an unexplained substitute for the agreed chain-based setback. Replace it with explicit maximum junction extent, minimum remaining road length, and adjacent-junction separation constraints.
+
+If the boundary station crosses an ordinary waypoint, the geometry layer must still evaluate it correctly. Materializing that boundary into the road graph may require splitting/absorbing the consumed waypoint, but that topology operation occurs only after the calculated station has been accepted.
+
+## 8. Junction patch construction
+
+The selected boundary cross-sections define the approach openings. The patch must connect those openings with a valid perimeter and triangulation.
+
+The current `JunctionMesh` takes endpoint/trimmed cross-section points, builds a convex hull, and fans triangles from a centroid. This is a known limitation: it can overfill concavities and make compound or closely spaced junctions visually wrong. The target design should construct the actual perimeter from the approach boundary edges and suitable connecting boundary curves, then triangulate that polygon robustly. It must detect self-intersections, collapsed edges, inverted winding, and overlap with neighbouring junctions.
+
+The exact perimeter-connection algorithm and triangulation approach remain to be selected after boundary stations are verified independently.
+
+## 9. Lane-transition construction
+
+Only after the approach boundaries are correct should the lane connectors be rebuilt/tuned.
+
+Each connector must use:
+
+- exact lane positions at its start and end boundary;
+- mathematical offset tangents at those endpoints;
+- an independently selected handle length at each end (not one shared `distance / 3` value by default);
+- curvature/turning constraints to prevent loops and excessive curvature;
+- lane ordering and conflict checks to prevent unintended crossings.
+
+The current lane graph and arc-approval algorithm should be preserved initially. Replace only connector geometry generation after the new boundary and endpoint data have passed visual tests.
+
+## 10. Waypoint absorption and topology lifecycle
+
+Virtual chaining is the normal mechanism for geometry calculations. Absorption is not a prerequisite for calculating an extended junction.
+
+Absorb only ordinary degree-two pass-through waypoints whose adjacent segments have compatible road profiles and whose geometry can be preserved exactly. Never automatically absorb forced junctions, entry/exit nodes, labeled/demand nodes, road-type/profile transitions, or offset physical ports that are actually junctions.
+
+If a calculated junction boundary consumes an intermediate waypoint, materialize the accepted geometry by a dedicated, validated operation. Preserve the original cubic geometry exactly (using exact subdivision/curve concatenation where applicable), update endpoint membership, lane graph, costs, pillars, caches, and save/load data atomically. A failed absorption must leave the original network unchanged and must not silently straighten a curved road.
+
+## 11. Snapping, placement, and editing integration
+
+These issues must be addressed after the geometric model is stable, but they remain explicit requirements:
+
+- Node/waypoint/junction-centre snapping must remain reliably available near junctions.
+- Lane snapping must remain available along approach offsets and inside junction patches; node and lane snap targets need a deliberate, visible priority rule rather than dead zones that make targets disappear.
+- Lane connector arcs remain selectable as their own targets.
+- A new segment may attach when its endpoint is inside the valid 3D junction attachment volume, preserving the cursor's offset physical port.
+- Starting a new road inside an existing junction must not require an artificially long segment. Permit only overlap that is genuinely contained in the selected junction's attachment region; do not relax unrelated road collision checks.
+- Placement preview validity and commit-time target materialization must use the same classification and validation rules.
+- Short road sections between adjacent junctions must be protected by an explicit minimum usable length, not accidental minimum road length or broad overlap exceptions.
+
+## 12. Working implementation sequence
+
+Each numbered step is a separate review/test milestone. Do not bundle later stages into earlier patches.
+
+### Step 0 — Baseline and regression capture
+
+- Confirm the user's actual current branch/commit and working tree before applying code.
+- Reproduce or document the current Phase 4D behavior with fixed test layouts.
+- Capture current diagnostic output for snapping, junction boundaries, short-arm rejection, and lane connectors.
+- Add a debug view/diagnostic format before complex geometry work, without altering geometry behavior.
+
+### Step 1 — Pure offset-curve evaluator (first implementation step)
+
+- Add a standalone helper that evaluates one cubic span's exact centreline position, first/second derivatives, right normal, offset position, and offset tangent.
+- Match the existing `RoadType.lane_right_offset()` and `LaneBuilder` sign convention exactly.
+- Add headless deterministic tests for straight offsets, positive/negative offset signs, zero offset, curved offsets, derivative accuracy, endpoints, and degenerate horizontal tangents.
+- Do not connect it to `LaneBuilder`, `JunctionBoundaryCalculator`, snapping, meshes, or lane arcs yet.
+
+### Step 2 — Exact cubic subdivision and parameter/arc-length mapping
+
+- Replace the approximate `CurveMath.slice()` implementation only after tests cover exact De Casteljau subdivision.
+- Verify sliced segments reproduce the original curve at many sample parameters and preserve endpoint tangents/handles.
+- Verify road splits and save/load remain shape-preserving.
+
+### Step 3 — Virtual continuous approach chains
+
+- Build a read-only chain through compatible pass-through waypoints.
+- Evaluate positions/tangents across segment boundaries.
+- Test straight and curved multi-segment roads, reversed segment direction, elevation, and profile-change stopping conditions.
+- Do not absorb or mutate graph topology.
+
+### Step 4 — Junction interaction detection and membership
+
+- Detect endpoint attachments, same-level intersections/overlaps, angle changes, offset pass-throughs, profile transitions, and entry into existing patches.
+- Exclude grade-separated crossings and same-road waypoint curvature.
+- Keep close independent junctions distinct.
+- Visualize candidate interactions and classification reasons before committing topology changes.
+
+### Step 5 — Bounded lane-path intersections and closest pairs
+
+- Enumerate all relevant incoming/outgoing lane pairs across distinct approaches.
+- Implement bounded curve/curve, curve/tangent, and tangent/tangent intersection solvers.
+- Add bounded closest-pair fallback for non-intersecting/parallel paths.
+- Test multiple intersections, near-parallel cases, no-solution cases, elevation filters, and maximum extent.
+
+### Step 6 — Boundary candidate selection and setback
+
+- Implement the exact per-approach “furthest inside; otherwise closest to physical edge by tangent projection” rule.
+- Add the fixed outward setback along the virtual approach chain.
+- Render all candidate points, selected candidate, station, setback vector, and final cross-section in a debug overlay.
+- Do not build the final patch until selected stations pass the geometric test matrix.
+
+### Step 7 — Junction perimeter and patch triangulation
+
+- Replace the convex-hull fan as the authoritative patch outline.
+- Build and validate perimeter geometry from boundary cross-sections.
+- Test T, cross, acute, obtuse, offset straight-through, concave/compound, and nearby separate junction cases.
+
+### Step 8 — Lane connector geometry
+
+- Generate connectors from the verified boundary lane endpoints and mathematical tangents.
+- Tune independent handles/curvature constraints and ensure no loops or lane-order violations.
+- Preserve the existing lane-arc selection/approval logic initially.
+
+### Step 9 — Waypoint materialization/absorption
+
+- Implement only where accepted boundary stations consume waypoints.
+- Preserve exact curve geometry and update topology atomically.
+- Test rollback on validation failure.
+
+### Step 10 — Snapping, short-arm placement, cache/performance integration
+
+- Integrate offset paths and connector paths as snap targets.
+- Finalize node/lane/region priority and 3D junction attachment volume.
+- Align preview and commit-time validation.
+- Add targeted cache invalidation and benchmark many-road/many-junction scenes.
+
+### Step 11 — Regression, save/load, and final documentation
+
+- Run the complete regression matrix, update `CHANGELOG.md`, `CONTEXT.md`, `docs/architecture.md`, `docs/decisions.md`, and `docs/pitfalls.md` as applicable.
+- Commit only after parser, math, visual, editing, and save/load checks pass.
+
+## 13. Required regression matrix
+
+At minimum, every relevant geometry phase must preserve these scenarios:
+
+1. Straight T-junction and four-way junction.
+2. Same-type straight-through aligned continuation (no unnecessary junction).
+3. Same-type straight-through lateral offset (junction with a controlled patch width).
+4. Different road-type/profile transition.
+5. Independent approaches at deviations just below, at, and above 15 degrees.
+6. A curved road split into several ordinary waypoints.
+7. Two nearby but separate junctions with a short connecting road section.
+8. Two same-level roads crossing and two grade-separated roads crossing.
+9. Parallel and nearly parallel offset approaches.
+10. Acute and obtuse three-way/four-way junctions.
+11. Short fourth-arm addition from inside and outside the junction attachment region.
+12. Waypoint absorption on curved/elevated roads and failed-absorption rollback.
+13. Lane snapping near the junction centre, at approach lanes, within the patch, and on connector arcs.
+14. Move It edits, road deletion, save/reload, and graph rebuild.
+
+## 14. Decisions still requiring explicit values or confirmation
+
+Do not bury these in implementation literals:
+
+- Exact inclusive/exclusive behavior at the 15-degree angle threshold.
+- Elevation compatibility tolerance and how sloped crossings are sampled.
+- Physical-overlap threshold that distinguishes a real intersection from mere proximity.
+- Road-type/profile compatibility table (working policy: incompatible profile changes create a transition junction).
+- Maximum junction radius/extent and finite tangent-extension length.
+- Maximum allowed closest-approach separation for a parallel/non-intersecting lane pair.
+- Boundary setback `D` (2.0 m is the initial default inherited from earlier phases).
+- Minimum usable road length between separate junctions.
+- Rule for merging junction entities when their same-level physical areas overlap.
+- How to materialize a boundary that crosses one or more waypoints (multi-segment clipping versus validated absorption).
+- Exact patch-perimeter construction and triangulation algorithm.
+- Lane-connector curvature limits and independent handle-length policy.
+
+## 15. Verification discipline
+
+For every implementation step:
+
+1. State the exact hypothesis and expected behavior before editing.
+2. Change the smallest possible number of code files.
+3. Add a deterministic test or diagnostic for that specific behavior.
+4. Run a Godot parser/headless test where applicable; then run the in-editor visual test for geometry.
+5. Report exactly what passed, failed, and was not tested. Do not claim runtime verification without running Godot.
+6. Do not proceed to the next step until the user confirms the current test gate.
+7. Create a Git commit only after the step passes. Keep each milestone independently revertible.
+
+The immediate first code step is the isolated offset evaluator. It must not change existing road, lane, junction, or snapping behavior.

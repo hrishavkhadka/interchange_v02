@@ -9,11 +9,22 @@ const JUNCTION_OVERLAP_LENGTH_FACTOR: float = 8.0
 static var last_placement_rejection_reason: String = ""
 
 const SPATIAL_INDEX_CELL_SIZE: float = 32.0
+const JUNCTION_LANE_SNAP_CAPTURE_FACTOR: float = 1.65
+const JUNCTION_LANE_APPROACH_CAPTURE_FACTOR: float = 1.50
+const JUNCTION_LANE_APPROACH_NODE_SEARCH_RADIUS: float = 88.0
+const JUNCTION_LANE_PATCH_TOLERANCE: float = 3.0
+const JUNCTION_LANE_CURVE_PATCH_TOLERANCE: float = 1.25
+const JUNCTION_LANE_APPROACH_MAX_EXTENT: float = 80.0
 static var _spatial_index_valid: bool = false
 static var _segment_spatial_grid: Dictionary = {}
 static var _lane_spatial_grid: Dictionary = {}
 static var _arc_spatial_grid: Dictionary = {}
 static var _node_spatial_grid: Dictionary = {}
+# Lane curves are trimmed back from junctions for simulation. For editor
+# snapping, retain their full, untrimmed source geometry at each endpoint node.
+# These cached curves preserve bends through the junction footprint; extending a
+# trimmed lane's last tangent as a straight ray loses that curvature.
+static var _lane_approach_curves_by_node: Dictionary = {}
 
 
 static func invalidate_spatial_index() -> void:
@@ -22,6 +33,7 @@ static func invalidate_spatial_index() -> void:
 	_lane_spatial_grid.clear()
 	_arc_spatial_grid.clear()
 	_node_spatial_grid.clear()
+	_lane_approach_curves_by_node.clear()
 
 
 # Rebuilt once after LaneGraph has rebuilt its lanes/arcs. Cursor queries then
@@ -38,11 +50,31 @@ static func rebuild_spatial_index() -> void:
 			continue
 		var lane_capture: float = lane.segment.road_type.lane_width
 		_insert_spatial_item(_lane_spatial_grid, lane, lane.bounds_xz.grow(lane_capture))
+		var full_lane_curve: Curve3D = LaneBuilder.build_lane_curve(
+			lane.segment.curve, lane.segment.road_type,
+			lane.lane_index, lane.direction, 0.0, 0.0)
+		if full_lane_curve == null:
+			continue
+		var full_lane_length: float = full_lane_curve.get_baked_length()
+		if full_lane_length < 0.1:
+			continue
+		var approach_record: Dictionary = {
+			"lane": lane,
+			"curve": full_lane_curve,
+			"length": full_lane_length,
+		}
+		for endpoint_node in [lane.from_node, lane.to_node]:
+			if endpoint_node == null:
+				continue
+			var endpoint_id: int = endpoint_node.get_instance_id()
+			if not _lane_approach_curves_by_node.has(endpoint_id):
+				_lane_approach_curves_by_node[endpoint_id] = []
+			_lane_approach_curves_by_node[endpoint_id].append(approach_record)
 	for arc in LaneGraph.arcs:
 		if arc == null or arc.curve == null or arc.from_lane == null or arc.from_lane.segment == null:
 			continue
 		var road_type: RoadType = arc.from_lane.segment.road_type
-		var arc_capture: float = road_type.lane_width * 1.0 if road_type != null else 1.5
+		var arc_capture: float = road_type.lane_width * JUNCTION_LANE_SNAP_CAPTURE_FACTOR if road_type != null else 1.5
 		_insert_spatial_item(_arc_spatial_grid, arc, arc.bounds_xz.grow(arc_capture))
 	for node in RoadGraph.nodes:
 		if node != null:
@@ -222,7 +254,7 @@ static func find_junction_lane_under_point(pos: Vector3) -> Variant:
 		# Disabled arcs are still real candidate lane-connection centerlines (they
 		# are shown dashed in the lane overlay), so they remain valid snap targets.
 		var road_type: RoadType = arc.from_lane.segment.road_type
-		var capture: float = road_type.lane_width * 1.0 if road_type != null else 1.5
+		var capture: float = road_type.lane_width * JUNCTION_LANE_SNAP_CAPTURE_FACTOR if road_type != null else 1.5
 		if not arc.bounds_xz.grow(capture).has_point(Vector2(pos.x, pos.z)):
 			continue
 		var closest: Dictionary = _get_closest_point_on_curve(pos, arc.curve, arc.length)
@@ -234,6 +266,78 @@ static func find_junction_lane_under_point(pos: Vector3) -> Variant:
 		if distance <= capture and distance < best_distance:
 			best_distance = distance
 			best = {"arc": arc, "point": closest_point, "dist": distance, "bake_dist": bake_dist}
+	return best
+
+
+# The drivable lane curves stop at the calculated junction boundary. Their
+# geometric continuation into the junction is nevertheless a useful snap
+# target: it lets the builder acquire an approach lane without forcing the
+# cursor onto a turn connector or back onto the trimmed boundary endpoint.
+# Real LaneArc curves remain separate candidates and win whenever closer.
+static func find_junction_lane_approach_under_point(pos: Vector3) -> Variant:
+	var best_distance: float = INF
+	var best: Variant = null
+	var raw_xz := Vector2(pos.x, pos.z)
+	var node_search_radius: float = JUNCTION_LANE_APPROACH_NODE_SEARCH_RADIUS
+	var node_bounds := Rect2(
+		raw_xz - Vector2.ONE * node_search_radius,
+		Vector2.ONE * node_search_radius * 2.0)
+	for node in query_nodes_in_bounds(node_bounds):
+		if node == null or node.segment_ends.size() < 2 \
+				or node.is_pure_waypoint() or node.is_pass_through():
+			continue
+		if JunctionMesh.distance_to_footprint_xz(node, raw_xz) > JUNCTION_LANE_PATCH_TOLERANCE:
+			continue
+		var approach_records: Array = _lane_approach_curves_by_node.get(node.get_instance_id(), [])
+		for record_value in approach_records:
+			if not (record_value is Dictionary):
+				continue
+			var record: Dictionary = record_value
+			var lane_value: Variant = record.get("lane")
+			var curve_value: Variant = record.get("curve")
+			if not (lane_value is Lane) or not (curve_value is Curve3D):
+				continue
+			var lane: Lane = lane_value
+			var full_curve: Curve3D = curve_value
+			if lane.segment == null or lane.segment.road_type == null:
+				continue
+			var full_length: float = float(record.get("length", 0.0))
+			if full_length < 0.1:
+				continue
+			# The untrimmed lane is directed from lane.from_node to lane.to_node.
+			# Limit the search to the portion near this junction endpoint, so a
+			# curved road that happens to loop back through the patch cannot snap
+			# to a distant part of itself.
+			var at_lane_start: bool = lane.from_node == node
+			var closest: Dictionary = _get_closest_point_on_curve(pos, full_curve, full_length)
+			var bake_distance: float = float(closest.get("bake", -1.0))
+			if bake_distance < 0.0:
+				continue
+			var distance_from_node: float = bake_distance if at_lane_start else full_length - bake_distance
+			if distance_from_node > JUNCTION_LANE_APPROACH_MAX_EXTENT:
+				continue
+			var closest_point: Vector3 = closest["point"]
+			if absf(closest_point.y - pos.y) > 1.5:
+				continue
+			# Only the actual portion of the full lane passing through the junction
+			# footprint is eligible. This avoids snapping to a nearby approach that
+			# runs outside the junction while still covering the whole curved lane
+			# between its trimmed simulation endpoint and its physical road port.
+			if JunctionMesh.distance_to_footprint_xz(
+					node, Vector2(closest_point.x, closest_point.z)) > JUNCTION_LANE_CURVE_PATCH_TOLERANCE:
+				continue
+			var distance: float = float(closest.get("dist", INF))
+			var road_type: RoadType = lane.segment.road_type
+			var capture: float = road_type.lane_width * JUNCTION_LANE_APPROACH_CAPTURE_FACTOR
+			if distance > capture or distance >= best_distance:
+				continue
+			best_distance = distance
+			best = {
+				"node": node,
+				"lane": lane,
+				"point": closest_point,
+				"dist": distance,
+			}
 	return best
 
 static func is_placement_valid(
@@ -501,6 +605,16 @@ static func _overlap_allowed_by_explicit_target(
 					# immediate generated-waypoint approach chain. Their local overlap
 					# may be substantial or nearly parallel; unrelated roads remain
 					# subject to normal collision validation.
+					return true
+				# A new arm can begin inside a junction's current patch and overlap a
+				# road whose endpoint is not directly registered to this node (for
+				# example, a road already absorbed geometrically by the patch). Permit
+				# only the portion of this overlap contained by the selected patch;
+				# any overlap extending beyond it still goes through normal validation.
+				var junction_footprint: PackedVector2Array = JunctionMesh.get_footprint_xz(node)
+				var patch_margin: float = clampf(minf(new_half_width, existing_half_width) * 0.20, 0.35, 1.25)
+				if junction_footprint.size() >= 3 and _polygon_inside_or_near(
+						overlap, junction_footprint, patch_margin):
 					return true
 				var waypoint: RoadNode = _find_absorbable_waypoint_for_segment(
 						node, existing_segment, new_curve, new_road_type, new_is_start)

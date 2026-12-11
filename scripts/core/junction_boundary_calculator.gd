@@ -7,10 +7,11 @@ extends RefCounted
 # tangent intersection, away from the junction. Distances are measured from the
 # physical port, never from the logical junction center.
 const BOUNDARY_SETBACK: float = 2.0
-const MIN_BOUNDARY_DEPTH: float = 0.0
 const MAX_SEGMENT_TRIM_RATIO: float = 0.40
 const PARALLEL_EPSILON: float = 0.015
-const MAX_TANGENT_INTERSECTION_REACH: float = 120.0
+const PARALLEL_BOUNDARY_FLARE_FACTOR: float = 1.25
+const PARALLEL_TANGENT_DOT_THRESHOLD: float = 0.995
+const PARALLEL_INTERSECTION_MAX_STATION: float = 120.0
 
 
 static func get_port_data(
@@ -149,55 +150,53 @@ static func _calculate_target_port_data(
 		else:
 			exit_records.append(record)
 
-	var closest_by_outer_lane: Dictionary = {}
-	var target_lane_groups: Dictionary = {}
-	var used_intersections: Array[Vector2] = []
-	for record in records:
-		if str(record["port_key"]) == target_port_key:
-			target_lane_groups[str(record["lane_group"])] = true
-	# Find intersections between every entry/exit pair from different approaches.
-	# For each target outer lane, prefer the inward-most intersection on its segment.
+	# A road approach gets ONE boundary station. Collect every outer-lane
+	# entry/exit tangent intersection involving this segment, then select the
+	# most inward point that actually lies along the segment. The old code chose
+	# independently per outer lane and took the maximum depth, which effectively
+	# selected the most outward candidate and squeezed acute/obtuse junctions.
+	var candidates: Array[Dictionary] = []
 	for entry_record in entry_records:
 		for exit_record in exit_records:
 			if str(entry_record["segment_key"]) == str(exit_record["segment_key"]):
 				continue
-			var intersection_value: Variant = _line_intersection(
-				entry_record["point"], entry_record["travel_tangent"],
-				exit_record["point"], exit_record["travel_tangent"])
-			if intersection_value == null:
-				continue
-			var intersection: Vector2 = intersection_value
-			var entry_projection_value: Variant = _get_outward_projection(intersection, entry_record)
-			var exit_projection_value: Variant = _get_outward_projection(intersection, exit_record)
-			if entry_projection_value == null or exit_projection_value == null:
-				continue
-			if str(entry_record["port_key"]) == target_port_key:
-				_record_nearest_intersection(
-					closest_by_outer_lane, entry_record,
-					float(entry_projection_value), intersection, segment_length)
-			if str(exit_record["port_key"]) == target_port_key:
-				_record_nearest_intersection(
-					closest_by_outer_lane, exit_record,
-					float(exit_projection_value), intersection, segment_length)
+			var entry_direction: Vector2 = entry_record["travel_tangent"]
+			var exit_direction: Vector2 = exit_record["travel_tangent"]
+			var denominator: float = _cross(entry_direction, exit_direction)
+			if absf(denominator) >= PARALLEL_EPSILON:
+				var intersection_value: Variant = _line_intersection(
+					entry_record["point"], entry_direction,
+					exit_record["point"], exit_direction)
+				if intersection_value == null:
+					continue
+				var intersection: Vector2 = intersection_value
+				if str(entry_record["port_key"]) == target_port_key:
+					_append_intersection_or_parallel_candidate(
+						candidates, entry_record, exit_record, intersection)
+				if str(exit_record["port_key"]) == target_port_key:
+					_append_intersection_or_parallel_candidate(
+						candidates, exit_record, entry_record, intersection)
+			else:
+				# Parallel (or almost-parallel) tangent lines have no finite
+				# intersection. Use their closest-approach midpoint as a virtual
+				# candidate. The lateral gap contributes a bounded flare so an
+				# offset straight-through junction is not reduced to the 2 m minimum.
+				if str(entry_record["port_key"]) == target_port_key:
+					_append_parallel_candidate(candidates, entry_record, exit_record)
+				if str(exit_record["port_key"]) == target_port_key:
+					_append_parallel_candidate(candidates, exit_record, entry_record)
 
-	# Every outer lane side must contribute a boundary station. Keep a small
-	# geometric minimum for stability, but do not make longitudinal trim depend
-	# on half the road width: that pushed obtuse-angle boundaries too far outward.
+	var selected: Dictionary = _select_boundary_candidate(candidates, segment_length)
 	var minimum_depth: float = maxf(RoadMesh.VISUAL_INSET, BOUNDARY_SETBACK)
-	var desired_depth: float = maxf(MIN_BOUNDARY_DEPTH, minimum_depth)
-	var missing_lane_depth: float = minimum_depth
-	if target_lane_groups.is_empty():
-		desired_depth = missing_lane_depth
-	else:
-		for lane_key in target_lane_groups:
-			if not closest_by_outer_lane.has(lane_key):
-				desired_depth = maxf(desired_depth, missing_lane_depth)
-				continue
-			var data: Dictionary = closest_by_outer_lane[lane_key]
-			desired_depth = maxf(desired_depth, float(data["depth"]))
-			var chosen_intersection: Vector2 = data["intersection"]
-			if not used_intersections.has(chosen_intersection):
-				used_intersections.append(chosen_intersection)
+	var desired_depth: float = minimum_depth
+	var selected_intersection: Variant = null
+	var selected_station: float = -1.0
+	var selected_parallel: bool = false
+	if not selected.is_empty():
+		desired_depth = maxf(minimum_depth, float(selected["depth"]))
+		selected_intersection = selected["point"]
+		selected_station = float(selected["station"])
+		selected_parallel = bool(selected["parallel"])
 
 	var actual_depth: float = minf(desired_depth, trim_limit)
 	return {
@@ -205,11 +204,145 @@ static func _calculate_target_port_data(
 		"limit": trim_limit,
 		"depth": actual_depth,
 		"exceeds_limit": desired_depth > trim_limit + 0.01,
-		"intersection_count": used_intersections.size(),
-		"intersections": used_intersections,
+		"intersection_count": candidates.size(),
+		"selected_intersection": selected_intersection,
+		"selected_station": selected_station,
+		"selected_parallel": selected_parallel,
 		"port_key": target_port_key,
 	}
 
+
+static func _append_intersection_or_parallel_candidate(
+		candidates: Array[Dictionary], target_record: Dictionary,
+		other_record: Dictionary, intersection: Vector2) -> void:
+	var target_outward: Vector2 = target_record["outward"]
+	var other_outward: Vector2 = other_record["outward"]
+	if target_outward.length_squared() > 0.0001 and other_outward.length_squared() > 0.0001 \
+			and absf(target_outward.normalized().dot(other_outward.normalized())) >= PARALLEL_TANGENT_DOT_THRESHOLD:
+		# Keep a genuine shallow-angle intersection when it is still local to the
+		# junction. If it lies hundreds of metres away, the near-parallel closest
+		# pair is a more useful representative than that remote crossing.
+		var station_value: Variant = _get_outward_projection(intersection, target_record)
+		if station_value == null or absf(float(station_value)) > PARALLEL_INTERSECTION_MAX_STATION:
+			_append_parallel_candidate(candidates, target_record, other_record)
+			return
+	_append_boundary_candidate(candidates, target_record, intersection, false, 0.0)
+
+
+static func _append_boundary_candidate(
+		candidates: Array[Dictionary], record: Dictionary,
+		intersection: Vector2, is_parallel: bool, parallel_gap: float) -> void:
+	var projection_value: Variant = _get_outward_projection(intersection, record)
+	if projection_value == null:
+		return
+	var station: float = float(projection_value)
+	# Every actual intersection uses the same fixed setback. For parallel
+	# approaches, _append_parallel_candidate first constructs a virtual reference
+	# point farther out along the approach; the setback itself remains constant.
+	var depth: float = maxf(0.0, station + BOUNDARY_SETBACK)
+	candidates.append({
+		"station": station,
+		"point": intersection,
+		"depth": depth,
+		"parallel": is_parallel,
+		"parallel_gap": parallel_gap,
+	})
+
+
+static func _append_parallel_candidate(
+		candidates: Array[Dictionary], target_record: Dictionary,
+		other_record: Dictionary) -> void:
+	var target_point: Vector2 = target_record["point"]
+	var other_point: Vector2 = other_record["point"]
+	var target_outward: Vector2 = target_record["outward"]
+	var other_outward: Vector2 = other_record["outward"]
+	if target_outward.length_squared() < 0.0001 or other_outward.length_squared() < 0.0001:
+		return
+	target_outward = target_outward.normalized()
+	other_outward = other_outward.normalized()
+	if absf(target_outward.dot(other_outward)) < PARALLEL_TANGENT_DOT_THRESHOLD:
+		return
+
+	# Parallel lines have no unique intersection. Use the midpoint of their
+	# closest pair at the longitudinal midpoint between the physical lane ports.
+	var longitudinal_delta: float = (other_point - target_point).dot(target_outward)
+	var half_station: float = longitudinal_delta * 0.5
+	var point_on_target: Vector2 = target_point + target_outward * half_station
+	var point_on_other: Vector2 = other_point + other_outward * (point_on_target - other_point).dot(other_outward)
+	var closest_midpoint: Vector2 = (point_on_target + point_on_other) * 0.5
+	var gap: float = point_on_target.distance_to(point_on_other)
+
+	# A pure closest-pair midpoint would sit at station zero for aligned ports,
+	# making two offset straight-through approaches almost meet at the logical
+	# junction centre and producing a very narrow patch. Move this virtual
+	# reference outward by a width-scaled flare, then apply the same fixed 2 m
+	# setback used for real tangent intersections.
+	var center_outward: Vector2 = target_record["center_outward"]
+	if center_outward.length_squared() < 0.0001:
+		center_outward = target_outward
+	else:
+		center_outward = center_outward.normalized()
+	var road_width: float = float(target_record.get("road_width", 0.0))
+	var flare_distance: float = maxf(gap * 0.5, road_width * PARALLEL_BOUNDARY_FLARE_FACTOR)
+	var virtual_intersection: Vector2 = closest_midpoint + center_outward * flare_distance
+	_append_boundary_candidate(candidates, target_record, virtual_intersection, true, gap)
+
+
+static func _select_boundary_candidate(
+		candidates: Array[Dictionary], segment_length: float) -> Dictionary:
+	var best_inside_actual: Dictionary = {}
+	var best_outside_actual: Dictionary = {}
+	var best_inside_parallel: Dictionary = {}
+	var best_outside_parallel: Dictionary = {}
+	var best_inside_actual_station: float = INF
+	var best_inside_parallel_station: float = INF
+	var best_inside_parallel_depth: float = -INF
+	var best_outside_actual_distance: float = INF
+	var best_outside_parallel_distance: float = INF
+	var best_outside_parallel_depth: float = -INF
+	for candidate in candidates:
+		var station: float = float(candidate["station"])
+		var depth: float = float(candidate["depth"])
+		var is_parallel: bool = bool(candidate["parallel"])
+		var lies_on_segment: bool = station >= -0.01 and station <= segment_length + 0.01
+		var edge_distance: float = absf(station)
+		if not is_parallel:
+			if lies_on_segment:
+				# The closest-inward real intersection lying on this physical segment
+				# is the prescribed candidate for this approach.
+				if station < best_inside_actual_station:
+					best_inside_actual_station = station
+					best_inside_actual = candidate
+			elif edge_distance < best_outside_actual_distance:
+				# No real intersection lies on the segment: retain the one nearest
+				# perpendicularly to its junction-side end cross-section. Negative
+				# stations are valid because the tangent lines are infinite.
+				best_outside_actual_distance = edge_distance
+				best_outside_actual = candidate
+		elif lies_on_segment:
+			if station < best_inside_parallel_station - 0.01 \
+					or (absf(station - best_inside_parallel_station) <= 0.01 \
+						and depth > best_inside_parallel_depth):
+				best_inside_parallel_station = station
+				best_inside_parallel_depth = depth
+				best_inside_parallel = candidate
+		elif edge_distance < best_outside_parallel_distance - 0.01 \
+				or (absf(edge_distance - best_outside_parallel_distance) <= 0.01 \
+					and depth > best_outside_parallel_depth):
+			best_outside_parallel_distance = edge_distance
+			best_outside_parallel_depth = depth
+			best_outside_parallel = candidate
+
+	# Real tangent intersections always take precedence over virtual parallel
+	# fallbacks. A parallel candidate is used only when no real intersection
+	# exists for this approach at all.
+	if not best_inside_actual.is_empty():
+		return best_inside_actual
+	if not best_outside_actual.is_empty():
+		return best_outside_actual
+	if not best_inside_parallel.is_empty():
+		return best_inside_parallel
+	return best_outside_parallel
 
 static func _fallback_curve_data(curve: Curve3D) -> Dictionary:
 	if curve == null:
@@ -226,61 +359,16 @@ static func _fallback_curve_data(curve: Curve3D) -> Dictionary:
 	}
 
 
-static func _record_nearest_intersection(
-		closest_by_outer_lane: Dictionary,
-		record: Dictionary,
-		outward_projection: float,
-		intersection: Vector2,
-		segment_length: float) -> void:
-	var lane_key: String = str(record["lane_group"])
-	if absf(outward_projection) > MAX_TANGENT_INTERSECTION_REACH:
-		return
-
-	# Ignore intersections beyond the far endpoint: that tangent crossing does
-	# not lie on this approach segment. Backward-extended intersections remain
-	# valid when a port is embedded inside another road.
-	if outward_projection > segment_length + 0.01:
-		return
-
-	# Prefer an intersection on the physical segment (class 0). If none exists,
-	# use a backward-extended one (class 1). Within either class the smallest
-	# signed station is the most inward point for this approach.
-	var candidate_class: int = 1 if outward_projection < -0.01 else 0
-	var candidate_score: float = outward_projection
-
-	# Place the patch edge a fixed distance OUTWARD from the selected tangent
-	# intersection. Positive station follows the physical approach away from the
-	# junction, so adding the setback moves the edge beyond the intersection.
-	# A backward intersection can still contribute when the port sits inside
-	# another road; the geometric minimum handles cases where no positive station
-	# remains on this segment.
-	var depth: float = maxf(0.0, outward_projection + BOUNDARY_SETBACK)
-	var replace: bool = not closest_by_outer_lane.has(lane_key)
-	if not replace:
-		var current: Dictionary = closest_by_outer_lane[lane_key]
-		var current_class: int = int(current["selection_class"])
-		var current_score: float = float(current["selection_score"])
-		replace = candidate_class < current_class \
-			or (candidate_class == current_class and candidate_score < current_score)
-	if replace:
-		closest_by_outer_lane[lane_key] = {
-			"selection_class": candidate_class,
-			"selection_score": candidate_score,
-			"signed_projection": outward_projection,
-			"depth": depth,
-			"intersection": intersection,
-		}
-
-
 static func _get_outward_projection(intersection: Vector2, record: Dictionary) -> Variant:
-	var tangent_origin: Vector2 = record["point"]
-	var outward: Vector2 = record["outward"]
-	var projection: float = (intersection - tangent_origin).dot(outward)
-	# The intersection may lie on either side of the physical port. Keep its
-	# sign so backward-extended intersections can be classified separately.
-	if absf(projection) > MAX_TANGENT_INTERSECTION_REACH:
+	# Measure from the road's physical centreline end edge, not from the outer
+	# lane's offset tangent origin. This is the perpendicular distance from the
+	# candidate intersection to the segment's end cross-section, signed positive
+	# into the segment. It remains consistent for curved and offset ports.
+	var tangent_origin: Vector2 = record["center_port"]
+	var outward: Vector2 = record["center_outward"]
+	if outward.length_squared() < 0.0001:
 		return null
-	return projection
+	return (intersection - tangent_origin).dot(outward.normalized())
 
 
 static func _fallback_data(segment: RoadSegment, default_depth: float = RoadMesh.VISUAL_INSET) -> Dictionary:
@@ -365,6 +453,15 @@ static func _add_segment_lane_records(
 		var role: String = "entry" if is_entry else "exit"
 		var endpoint_index: int = 0 if is_start else curve.point_count - 1
 		var port: Vector3 = curve.get_point_position(endpoint_index)
+		var center_outward_3d: Vector3 = curve.get_point_out(0) if is_start else curve.get_point_in(curve.point_count - 1)
+		center_outward_3d.y = 0.0
+		if center_outward_3d.length_squared() < 0.0001:
+			var center_nearby: Vector3 = curve.sample_baked(interior_distance if is_start else curve_length - interior_distance)
+			center_outward_3d = center_nearby - port
+			center_outward_3d.y = 0.0
+		if center_outward_3d.length_squared() < 0.0001:
+			continue
+		center_outward_3d = center_outward_3d.normalized()
 		var port_key: String = "%s:%s" % [segment_key, "start" if is_start else "end"]
 		var lateral_offset: float = road_type.lane_right_offset(lane_index)
 		var base_group_key: String = "%s:%s" % [segment_key, role]
@@ -377,6 +474,8 @@ static func _add_segment_lane_records(
 			"is_exit": is_exit,
 			"point": Vector2(lane_point.x, lane_point.z),
 			"port": port,
+			"center_port": Vector2(port.x, port.z),
+			"center_outward": Vector2(center_outward_3d.x, center_outward_3d.z),
 			"travel_tangent": travel_tangent,
 			"outward": outward,
 			"lateral_offset": lateral_offset,
