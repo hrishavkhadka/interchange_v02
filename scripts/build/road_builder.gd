@@ -377,7 +377,10 @@ func _commit_curve_data(curve: Curve3D, start_pos: Vector3, end_pos: Vector3, is
 	else:
 		curve = _build_c_curve(start_pos, _p_mid1, end_pos)
 
-	var length: float = curve.get_baked_length()
+	# Use true cubic arc length for subdivision. Curve3D's baked length is a
+	# rendering approximation and can put a split node slightly off the exact
+	# De Casteljau sub-curve endpoint.
+	var length: float = CurveMath.get_arc_length(curve)
 	var target_step: float = road_type.lane_width * 16.0
 	var count: int = maxi(1, int(round(length / target_step)))
 	var actual_step: float = length / float(count)
@@ -385,15 +388,35 @@ func _commit_curve_data(curve: Curve3D, start_pos: Vector3, end_pos: Vector3, is
 	if count == 1:
 		_create_segment_with_curve(start_node, end_node, road_type, curve)
 	else:
-		var prev_node: RoadNode = start_node
+		# Prepare every exact piece before changing the segment chain. If a slice
+		# fails validation, keep the original full curve as one segment rather than
+		# leaving a partially-created road network.
+		var curve_parts: Array[Curve3D] = []
 		for i in range(1, count + 1):
-			if i == count:
-				_create_segment_with_curve(prev_node, end_node, road_type, CurveMath.slice(curve, (i - 1) * actual_step, length))
-			else:
-				var pos: Vector3 = curve.sample_baked(i * actual_step)
-				var mid: RoadNode = RoadGraph.get_or_create(pos, true, true)
-				_create_segment_with_curve(prev_node, mid, road_type, CurveMath.slice(curve, (i - 1) * actual_step, i * actual_step))
-				prev_node = mid
+			var part_start: float = float(i - 1) * actual_step
+			var part_end: float = length if i == count else float(i) * actual_step
+			var part_curve: Curve3D = CurveMath.slice(curve, part_start, part_end)
+			if part_curve.point_count < 2:
+				curve_parts.clear()
+				break
+			curve_parts.append(part_curve)
+
+		if curve_parts.size() != count:
+			push_error("[road_builder] Exact subdivision failed; retaining the unsplit curve")
+			_create_segment_with_curve(start_node, end_node, road_type, curve)
+		else:
+			var prev_node: RoadNode = start_node
+			for part_index in range(curve_parts.size()):
+				var part_curve: Curve3D = curve_parts[part_index]
+				if part_index == curve_parts.size() - 1:
+					_create_segment_with_curve(prev_node, end_node, road_type, part_curve)
+				else:
+					# The graph waypoint is taken from the exact sliced endpoint, not
+					# Curve3D.sample_baked(), so the node and road geometry coincide.
+					var pos: Vector3 = part_curve.get_point_position(part_curve.point_count - 1)
+					var mid: RoadNode = RoadGraph.get_or_create(pos, true, true)
+					_create_segment_with_curve(prev_node, mid, road_type, part_curve)
+					prev_node = mid
 
 	RoadGraph.end_batch()
 	cost_changed.emit(total_cost())
@@ -1119,17 +1142,27 @@ func _split_existing_segment(seg: RoadSegment, at: Vector3) -> RoadNode:
 	var old_start: RoadNode = seg.start_node
 	var old_end: RoadNode = seg.end_node
 	var rt: RoadType = seg.road_type
-	var length: float = seg.curve.get_baked_length()
-	var res: Dictionary = RoadOps._get_closest_point_on_curve(at, seg.curve, length)
-	var split_point: Vector3 = res["point"]
-	var bake_dist: float = float(res["bake"])
-	if bake_dist < 0.1 or bake_dist > length - 0.1:
+	var baked_length: float = seg.curve.get_baked_length()
+	var res: Dictionary = RoadOps._get_closest_point_on_curve(at, seg.curve, baked_length)
+	var baked_distance: float = float(res["bake"])
+	if baked_distance < 0.1 or baked_distance > baked_length - 0.1:
 		return null
 
+	# RoadOps reports a distance along Curve3D's baked polyline. Convert the
+	# normalized location to true cubic arc length before exact subdivision.
+	var exact_length: float = CurveMath.get_arc_length(seg.curve)
+	if baked_length <= 0.0001 or exact_length <= 0.0001:
+		return null
+	var split_distance: float = clampf(baked_distance / baked_length, 0.0, 1.0) * exact_length
+
 	# Slice before queue_free() so the original curve remains an explicit source
-	# for both replacement pieces.
-	var first_curve: Curve3D = CurveMath.slice(seg.curve, 0.0, bake_dist)
-	var second_curve: Curve3D = CurveMath.slice(seg.curve, bake_dist, length)
+	# for both replacement pieces. The split node is taken from the exact shared
+	# De Casteljau endpoint, keeping both new curves and the graph node aligned.
+	var first_curve: Curve3D = CurveMath.slice(seg.curve, 0.0, split_distance)
+	var second_curve: Curve3D = CurveMath.slice(seg.curve, split_distance, exact_length)
+	if first_curve.point_count < 2 or second_curve.point_count < 2:
+		return null
+	var split_point: Vector3 = first_curve.get_point_position(first_curve.point_count - 1)
 	_detach_and_remove(seg)
 	var mid: RoadNode = RoadGraph.get_or_create(split_point, false, true)
 	_create_segment_with_curve(old_start, mid, rt, first_curve)

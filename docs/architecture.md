@@ -229,7 +229,10 @@ TODO — purpose unclear from filename alone; fill in when touched.
 
 ### `CurveMath` — `scripts/core/curve_math.gd`
 
-- `slice(curve: Curve3D, start_dist: float, end_dist: float) -> Curve3D` — Samples the parent curve's exact tangents at `start_dist` and `end_dist` and generates a mathematically perfect 2-point cubic Bézier. This guarantees the sliced sub-curve perfectly aligns with the parent curve's geometry, preventing mesh desync or visual kinks at waypoint boundaries.
+- `get_arc_length(curve: Curve3D) -> float` — Numerically integrates the 3D speed of each cubic span; this is the calculation-geometry length and is distinct from the baked-polyline length.
+- `distance_to_parameter(curve: Curve3D, distance: float) -> Dictionary` and `parameter_to_distance(...) -> float` — Map between true 3D arc length and a span-local Bezier parameter.
+- `sample_at_distance(curve: Curve3D, distance: float) -> Dictionary` — Evaluates the exact cubic position and derivative at an arc-length distance.
+- `slice(curve: Curve3D, start_dist: float, end_dist: float) -> Curve3D` — Uses exact De Casteljau subdivision on every intersected cubic span. A slice crossing source control points remains multi-span; it is not refitted as one new cubic. Distances are true 3D arc lengths, not `Curve3D.get_baked_length()` offsets. Road-building call sites must use `CurveMath.get_arc_length()` and derive split nodes from the exact sliced endpoints.
 
 **Pitfall**: `Curve3D.add_point(pos)` with no handle args produces a **polyline** (0 handles = straight line to neighbors). For curves, pass handles: `add_point(pos, in_handle, out_handle)`. See `docs/pitfalls.md`.
 

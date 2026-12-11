@@ -89,12 +89,12 @@ Known traps. Read this before touching a subsystem. Add an entry whenever a bug 
 **Files:** `scripts/build/road_builder.gd`
 **Status:** fixed
 
-## CurveMath — Slicing causes mesh folds and invisible remnants
-**Cause:** The previous De Casteljau slice used an approximate binary search for arc length, causing sub-curves to be physically misaligned with their parent nodes. This caused nodes to appear in the middle of meshes, the inner mesh to fold (nipple), and invisible 0-length segments to be created.
-**Fix:** Rewrote `slice()` to sample exact start/end tangents and generate a mathematically perfect 2-point cubic Bezier for the slice.
-**Detected in:** Phase 1/4
-**Files:** `scripts/core/curve_math.gd`
-**Status:** fixed
+## CurveMath — Slicing must preserve the original cubic geometry
+**Cause:** The former `slice()` sampled baked positions and estimated endpoint tangents, then reconstructed a new two-point cubic using a handle length based on the slice distance. Matching endpoint positions and tangent directions does not guarantee that this reconstructed cubic follows the original curve. Mixing baked-polyline offsets with true cubic arc-length distances can also move a split node away from its exact sub-curve endpoint.
+**Fix:** `CurveMath.slice()` now maps true 3D arc length to span parameters by numerical integration, then performs exact De Casteljau subdivision on each intersected cubic span. RoadBuilder derives intermediate graph nodes from the exact sliced endpoints. Use `CurveMath.get_arc_length()` for slicing distances; do not pass `Curve3D.get_baked_length()` offsets directly.
+**Detected in:** Junction Geometry Rebuild — Step 2
+**Files:** `scripts/core/curve_math.gd`, `scripts/build/road_builder.gd`
+**Status:** implementation prepared; Godot runtime verification pending
 
 ## RoadBuilder — Curve spiked ("nipple") when snapped
 **Cause:** A handle realignment hack was stretching handles after the curve was built, causing the curve to fold over itself.
