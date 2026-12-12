@@ -65,7 +65,7 @@ Levels are saved as JSON in `user://levels/`:
 
 ## 7. Current Implementation State
 
-- **Junction Geometry Rebuild (incremental, calculation-only foundation):** Steps 1–3, Step 4A–4B3, and Steps 5A–5B have passed user runtime tests on Godot 4.7.2. Step 5C (bounded mathematical offset-curve/offset-curve intersections) is prepared; the first Godot run exposed tangent and close-root clustering issues, and the corrective patch is pending user runtime verification. These calculation classes are not connected to live road placement, snapping, or rendering. See `docs/junction_geometry_rebuild_plan.md` for the implementation sequence and current verification state.
+- **Junction Geometry Rebuild (incremental, calculation-only foundation):** Steps 1–3, Step 4A–4B3, and Steps 5A–5B have passed user runtime tests on Godot 4.7.2. Step 5C (bounded mathematical offset-curve/offset-curve intersections) is under user runtime verification; recent fixes preserve tangent-contact deduplication, seed shallow chord crossings from exact finite-chord fractions, and associate crossing evidence with the correct refined root. These calculation classes are not connected to live road placement, snapping, or rendering. See `docs/junction_geometry_rebuild_plan.md` for the implementation sequence and current verification state.
 
 - **Working**:
   - Road drawing (straight), snapping, T-junctions on straight segments, junction meshes.

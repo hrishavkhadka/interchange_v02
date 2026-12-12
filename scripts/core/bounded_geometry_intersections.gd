@@ -743,6 +743,7 @@ static func intersect_bounded_offset_curves(
 		duplicate_parameter_tolerance, parameter_step_b * 0.5)
 	var tangent_contact_candidate_count: int = 0
 	var tangent_contact_merge_count: int = 0
+	var locally_associated_crossing_evidence_count: int = 0
 	for index_a in range(sample_count):
 		var sample_a0: Dictionary = samples_a[index_a]
 		var sample_a1: Dictionary = samples_a[index_a + 1]
@@ -763,20 +764,34 @@ static func intersect_bounded_offset_curves(
 			if not _expanded_rects_intersect(bounds_a, bounds_b, candidate_proximity):
 				continue
 
+			# Detect a finite chord crossing before applying the closest-pair proximity
+			# filter. For a shallow genuine crossing, the closest-pair solver can treat
+			# the small determinant as parallel and return a poor separation estimate.
+			# A true chord crossing has zero separation by definition and must not be
+			# discarded because of that fallback estimate.
+			var chord_crossing: Dictionary = _finite_segment_intersection_fractions_xz(
+				point_a0, point_a1, point_b0, point_b1)
+			var chord_crosses: bool = bool(chord_crossing.get("valid", false))
 			var chord_pair: Dictionary = _closest_segment_pair_xz(
 				point_a0, point_a1, point_b0, point_b1)
-			var chord_separation: float = float(chord_pair["separation_m"])
+			var chord_separation: float = 0.0 if chord_crosses else float(chord_pair["separation_m"])
 			if chord_separation > candidate_proximity:
 				continue
 
+			# The closest-pair solver deliberately treats very small segment
+			# determinants as parallel. For a shallow but genuine chord crossing that
+			# fallback can return a poor seed (it is still useful for non-crossing pairs).
+			# When the finite chords do cross, use their direct cross-product
+			# intersection fractions to seed refinement accurately.
+			var seed_fraction_a: float = float(chord_pair["fraction_a"])
+			var seed_fraction_b: float = float(chord_pair["fraction_b"])
+			if chord_crosses:
+				seed_fraction_a = float(chord_crossing["fraction_a"])
+				seed_fraction_b = float(chord_crossing["fraction_b"])
 			var initial_t_a: float = lerpf(
-				float(sample_a0["t"]), float(sample_a1["t"]),
-				float(chord_pair["fraction_a"]))
+				float(sample_a0["t"]), float(sample_a1["t"]), seed_fraction_a)
 			var initial_t_b: float = lerpf(
-				float(sample_b0["t"]), float(sample_b1["t"]),
-				float(chord_pair["fraction_b"]))
-			var chord_crosses: bool = _finite_segments_intersect_xz(
-				point_a0, point_a1, point_b0, point_b1)
+				float(sample_b0["t"]), float(sample_b1["t"]), seed_fraction_b)
 			if chord_crosses:
 				chord_crossing_candidate_pair_count += 1
 			var padding_a: float = parameter_step_a * candidate_window_padding_fraction
@@ -841,7 +856,21 @@ static func intersect_bounded_offset_curves(
 				var tangent_product: float = tangent_a.length() * tangent_b.length()
 				if tangent_product > INPUT_EPSILON:
 					tangent_sine = absf(tangent_a.cross(tangent_b)) / tangent_product
-			var is_tangent_contact: bool = not bool(candidate_pair.get("chord_crosses", false)) \
+			# Chord-crossing evidence belongs to a geometric root, not only to the
+			# particular candidate pair that happened to refine it. A curved Bezier
+			# and its straight chord can cross at slightly different parameters; for
+			# shallow roots the chord seed may therefore refine from a nearby cell
+			# while a non-crossing seed supplies the best final root. Associate local
+			# crossing seeds by BOTH source parameters, using half a sample cell so
+			# the two close-root regression roots remain independent.
+			var nearby_crossing_seed_count: int = _count_nearby_curve_curve_crossing_seeds(
+				candidate_pairs, float(refined["t_a"]), float(refined["t_b"]),
+				parameter_step_a, parameter_step_b, parameter_tolerance)
+			var has_chord_crossing_evidence: bool = bool(candidate_pair.get("chord_crosses", false)) \
+					or nearby_crossing_seed_count > 0
+			if has_chord_crossing_evidence and not bool(candidate_pair.get("chord_crosses", false)):
+				locally_associated_crossing_evidence_count += 1
+			var is_tangent_contact: bool = not has_chord_crossing_evidence \
 					and tangent_sine <= DEFAULT_CURVE_CURVE_TANGENT_CLASSIFICATION_SINE
 			if is_tangent_contact:
 				tangent_contact_candidate_count += 1
@@ -867,7 +896,11 @@ static func intersect_bounded_offset_curves(
 				# even when float precision makes their final tangent-sine estimates
 				# differ slightly. This lets deduplication merge only that seed family
 				# without merging genuine roots seeded by crossing chords.
-				"chord_crossing_seed": bool(candidate_pair.get("chord_crosses", false)),
+				"chord_crossing_seed": has_chord_crossing_evidence,
+				"nearby_chord_crossing_seed_count": nearby_crossing_seed_count,
+				"refinement_candidate_chord_crosses": bool(candidate_pair.get("chord_crosses", false)),
+				"refinement_seed_t_a": float(candidate_pair["initial_t_a"]),
+				"refinement_seed_t_b": float(candidate_pair["initial_t_b"]),
 				"tangent_sine": tangent_sine,
 				"tangent_classification_sine_threshold": DEFAULT_CURVE_CURVE_TANGENT_CLASSIFICATION_SINE,
 				"distance_from_search_center_m": distance_from_center,
@@ -912,6 +945,7 @@ static func intersect_bounded_offset_curves(
 		"chord_crossing_candidate_pair_count": chord_crossing_candidate_pair_count,
 		"tangent_contact_candidate_count": tangent_contact_candidate_count,
 		"tangent_contact_merge_count": tangent_contact_merge_count,
+		"locally_associated_crossing_evidence_count": locally_associated_crossing_evidence_count,
 		"tangent_classification_sine_threshold": DEFAULT_CURVE_CURVE_TANGENT_CLASSIFICATION_SINE,
 		"tangent_duplicate_parameter_tolerance_a": tangent_duplicate_parameter_tolerance_a,
 		"tangent_duplicate_parameter_tolerance_b": tangent_duplicate_parameter_tolerance_b,
@@ -986,27 +1020,56 @@ static func _expanded_rects_intersect(bounds_a: Rect2, bounds_b: Rect2, expansio
 			and a_min.y <= b_max.y and a_max.y >= b_min.y
 
 
-## Returns true only when the two finite XZ chords cross (including endpoint contact).
-## Parallel/collinear chords are handled by closest-pair/coincident logic instead.
-static func _finite_segments_intersect_xz(
+## Counts finite-chord crossing seeds whose initial parameters support the same
+## refined curve/curve root. Chord intersections approximate the true Bezier root,
+## so their initial parameters can differ by a fraction of a sample cell.
+static func _count_nearby_curve_curve_crossing_seeds(
+		candidate_pairs: Array[Dictionary],
+		t_a: float,
+		t_b: float,
+		parameter_step_a: float,
+		parameter_step_b: float,
+		parameter_tolerance: float) -> int:
+	var tolerance_a: float = maxf(parameter_step_a * 0.5, parameter_tolerance * 2.0)
+	var tolerance_b: float = maxf(parameter_step_b * 0.5, parameter_tolerance * 2.0)
+	var count: int = 0
+	for candidate_pair in candidate_pairs:
+		if not bool(candidate_pair.get("chord_crosses", false)):
+			continue
+		if absf(t_a - float(candidate_pair.get("initial_t_a", INF))) <= tolerance_a \
+				and absf(t_b - float(candidate_pair.get("initial_t_b", INF))) <= tolerance_b:
+			count += 1
+	return count
+
+
+## Returns finite chord intersection fractions when the two XZ chords cross,
+## including endpoint contact. Parallel/collinear chords are handled by closest-pair
+## and coincident-interval logic instead. Fractions are used to seed shallow crossings
+## more accurately than the ill-conditioned closest-pair fallback.
+static func _finite_segment_intersection_fractions_xz(
 		point_a0: Vector2,
 		point_a1: Vector2,
 		point_b0: Vector2,
-		point_b1: Vector2) -> bool:
+		point_b1: Vector2) -> Dictionary:
 	var direction_a: Vector2 = point_a1 - point_a0
 	var direction_b: Vector2 = point_b1 - point_b0
 	var denominator: float = direction_a.cross(direction_b)
 	var scale: float = direction_a.length() * direction_b.length()
 	if scale <= INPUT_EPSILON or absf(denominator) <= scale * 0.00000001:
-		return false
+		return {"valid": false, "reason": "parallel_or_degenerate_chords"}
 	var relative: Vector2 = point_b0 - point_a0
 	var fraction_a: float = relative.cross(direction_b) / denominator
 	var fraction_b: float = relative.cross(direction_a) / denominator
 	const FRACTION_TOLERANCE: float = 0.000001
-	return fraction_a >= -FRACTION_TOLERANCE \
-			and fraction_a <= 1.0 + FRACTION_TOLERANCE \
-			and fraction_b >= -FRACTION_TOLERANCE \
-			and fraction_b <= 1.0 + FRACTION_TOLERANCE
+	if fraction_a < -FRACTION_TOLERANCE or fraction_a > 1.0 + FRACTION_TOLERANCE \
+			or fraction_b < -FRACTION_TOLERANCE or fraction_b > 1.0 + FRACTION_TOLERANCE:
+		return {"valid": false, "reason": "intersection_outside_finite_chords"}
+	return {
+		"valid": true,
+		"fraction_a": clampf(fraction_a, 0.0, 1.0),
+		"fraction_b": clampf(fraction_b, 0.0, 1.0),
+		"point_xz": point_a0 + direction_a * clampf(fraction_a, 0.0, 1.0),
+	}
 
 
 static func _closest_segment_pair_xz(
@@ -1568,6 +1631,23 @@ static func _append_unique_curve_curve_intersection(
 		if existing_point.distance_to(candidate_point) <= position_tolerance \
 				and absf(float(existing["t_a"]) - float(candidate["t_a"])) <= parameter_tolerance \
 				and absf(float(existing["t_b"]) - float(candidate["t_b"])) <= parameter_tolerance:
+			# A single geometric root can be reached by both a non-crossing chord
+			# pair and a crossing chord pair. The non-crossing candidate may be
+			# appended first; when the crossing-seeded refinement reaches the same
+			# root, promote the stored result so its provenance records that stronger
+			# evidence. Do not append another result, and do not downgrade crossing
+			# provenance when a later non-crossing seed reaches the same root.
+			var existing_has_crossing_seed: bool = bool(existing.get("chord_crossing_seed", false))
+			var candidate_has_crossing_seed: bool = bool(candidate.get("chord_crossing_seed", false))
+			var candidate_has_better_residual: bool = float(candidate["horizontal_residual_m"]) \
+					< float(existing["horizontal_residual_m"])
+			if candidate_has_crossing_seed and not existing_has_crossing_seed:
+				var promoted_candidate: Dictionary = candidate.duplicate(true)
+				promoted_candidate["chord_crossing_seed"] = true
+				promoted_candidate["is_tangent_contact"] = false
+				intersections[existing_index] = promoted_candidate
+			elif candidate_has_better_residual and candidate_has_crossing_seed == existing_has_crossing_seed:
+				intersections[existing_index] = candidate.duplicate(true)
 			return false
 	intersections.append(candidate)
 	return false

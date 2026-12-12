@@ -183,3 +183,17 @@ Append-only log of every phase commit. **Newest entries at the top.**
 - Preserve `chord_crossing_seed` on each accepted intersection. Flat tangencies can produce several non-crossing chord-pair candidates whose refined tangent-sine values straddle the strict classification threshold; deduplicate this family by half-sample-cell parameter proximity regardless of the final tangent label. Prefer a correctly classified tangent representative, then the lowest residual.
 - Keep chord-crossing candidates on the strict position/parameter duplicate path so distinct genuine transverse roots remain separate.
 - Extend regressions to verify seed provenance on tangent and close-crossing outputs.
+
+
+## Step 5C chord-crossing evidence association correction
+
+- Associate each refined curve/curve result with finite-chord crossing seeds from the same local source-parameter neighborhood (both parameters within half a sample cell). A chord approximation can cross at a slightly shifted parameter from its underlying Bezier root, so the best refined candidate may originate from a non-crossing chord pair even when the actual root has nearby crossing-chord evidence.
+- Keep the parameter association local enough that the two close-root regression intersections retain separate seed evidence. Expose `nearby_chord_crossing_seed_count` per intersection and `locally_associated_crossing_evidence_count` in query diagnostics.
+- Extend the close-root regression to verify both roots are individually associated with nearby crossing seeds.
+
+
+## Step 5C shallow chord-crossing seed correction
+
+- For finite sampled chords that genuinely cross, initialize the curve/curve refinement from their direct 2D line-intersection fractions instead of the closest-segment-pair result. The latter deliberately treats sufficiently small determinants as parallel, which can give a poor seed for shallow yet real chord crossings.
+- Continue using closest-pair fractions only for non-crossing chord candidates. Expose the actual refinement seed parameters on accepted results for diagnostics.
+- Keep local crossing-evidence association bounded by half a parameter sample step on BOTH source curves, preserving independent evidence for the two close-root regression intersections.

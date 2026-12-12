@@ -132,6 +132,9 @@ func _test_near_tangent_pair_preserves_two_roots() -> void:
 			_expect(bool(intersections[0].get("chord_crossing_seed", false)) \
 					and bool(intersections[1].get("chord_crossing_seed", false)),
 					"genuine roots retain their independent chord-crossing evidence")
+			_expect(int(intersections[0].get("nearby_chord_crossing_seed_count", 0)) > 0 \
+					and int(intersections[1].get("nearby_chord_crossing_seed_count", 0)) > 0,
+					"each close root is associated only with its nearby crossing-chord seed")
 			var classification_threshold: float = float(result.get(
 				"tangent_classification_sine_threshold", INF))
 			_expect(float(intersections[0].get("tangent_sine", 0.0)) > classification_threshold \
