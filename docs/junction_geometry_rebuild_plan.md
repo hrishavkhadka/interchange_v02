@@ -322,6 +322,15 @@ Implement this in independent read-only gates:
 - Keep different junctions separate by graph identity and explicit connectivity. Spatial proximity or overlapping broad-phase bounds alone must never merge them.
 - Return candidate relationships/reasons in read-only diagnostics. Merging/extension decisions remain a later membership/materialization stage.
 
+Implementation contract for this substep:
+- `RoadGeometricInteractionDetector.detect_junction_region_entries()` checks both candidate endpoints and polygonal overlap between the candidate road footprint and each classified junction's current `JunctionMesh` footprint.
+- Endpoint height is checked against the actual visible patch surface. Patch height is sampled from the same centroid triangle-fan used by `JunctionMesh.build()`, using barycentric interpolation across the fan triangles. It is not approximated solely by `RoadNode.position.y`.
+- Initial configurable attachment defaults are 3.5 m vertical tolerance and 0.25 m endpoint-to-boundary tolerance. The 3.5 m value is provisional and intentionally below the existing 5.0 m grade-separation clearance; it requires later in-editor validation before placement integration.
+- Road-footprint entry uses the Step 4B2 provisional sliver filters (0.25 m² area and 0.05 m effective thickness). Endpoint attachment can still be reported independently of the overlap-area filter.
+- Every matching junction is returned as a separate record. When one endpoint falls within multiple attachment volumes, it is marked ambiguous; no nearest-centre tie-break or automatic merge is performed. If the candidate's two endpoints uniquely target different junction nodes, `connects_distinct_junctions` reports that relationship without merging them.
+- `analyze_junction_separation()` reports close/overlapping patch pairs and direct connector segments while always preserving distinct node identities. Its 100 m pair radius is diagnostic only, not a merge radius. Even overlapping footprints and direct connector segments preserve both junction identities.
+- The detector is read-only and not connected to `RoadBuilder`, placement validation, or graph mutation. It intentionally tests the current convex-hull patch footprint; replacing that footprint is Step 7.
+
 Add fixed tests for crossings, near misses, physical overlap, grade separation, existing-junction entry, and two nearby independent junctions across the relevant gates.
 
 ### Step 5 — Bounded lane-path intersections and closest pairs
