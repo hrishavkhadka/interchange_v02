@@ -1,3 +1,4 @@
+- Fixed Step 5B tangential-contact detection: coalesce microscopic double-root splitting from Curve3D/Vector3 precision using a dedicated 0.1-micrometre contact tolerance, while preserving 0.5 mm near-miss rejection and genuine close-root pairs. Added off-sample and sampled tangency regressions.
 ## 2026-12-12 — Junction Geometry Rebuild — Step 5B (Bounded offset-curve/tangent intersections)
 **Commit:** pending user verification
 **Files:** `scripts/core/bounded_geometry_intersections.gd`, `scripts/tests/bounded_offset_curve_intersections_test.gd`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `CONTEXT.md`

@@ -18,6 +18,11 @@ const MIN_OFFSET_CURVE_SAMPLE_COUNT: int = 8
 const MAX_OFFSET_CURVE_SAMPLE_COUNT: int = 1024
 const DEFAULT_OFFSET_ROOT_VALUE_TOLERANCE_M: float = 0.000000001
 const DEFAULT_OFFSET_SAMPLE_ROOT_TOLERANCE_M: float = 0.000000001
+# Vector3/Curve3D coordinates use single-precision storage in standard Godot builds.
+# A nominal double root can therefore appear as two extremely close sign-changing
+# roots. Coalesce only stationary contacts within this much smaller tolerance;
+# this remains far below the 0.5 mm near-miss regression.
+const DEFAULT_OFFSET_TANGENT_CONTACT_TOLERANCE_M: float = 0.0000001
 const DEFAULT_OFFSET_PARAMETER_TOLERANCE: float = 0.00000001
 const DEFAULT_OFFSET_DUPLICATE_PARAMETER_TOLERANCE: float = 0.00001
 const DEFAULT_OFFSET_STATIONARY_DERIVATIVE_TOLERANCE: float = 0.0000001
@@ -342,6 +347,9 @@ static func intersect_bounded_offset_curve_with_line(
 	var residual_tolerance: float = maxf(
 		float(options.get("residual_tolerance_m", DEFAULT_RESIDUAL_TOLERANCE_M)),
 		INPUT_EPSILON)
+	var tangent_contact_tolerance: float = maxf(
+		float(options.get("tangent_contact_tolerance_m", DEFAULT_OFFSET_TANGENT_CONTACT_TOLERANCE_M)),
+		INPUT_EPSILON)
 	var station_tolerance: float = maxf(
 		float(options.get("station_tolerance_m", DEFAULT_PARAMETER_EPSILON_M)),
 		INPUT_EPSILON)
@@ -414,6 +422,12 @@ static func intersect_bounded_offset_curve_with_line(
 		var sample: Dictionary = samples[sample_index]
 		if not bool(sample.get("valid", false)):
 			continue
+		# Interior stationary samples are handled once by the tangency pass below.
+		# Skipping them here prevents a quantized double root from being reported as
+		# both a sampled root and a nearby refined root.
+		if sample_index > 0 and sample_index < sample_count \
+				and _is_near_tangent_contact_sample(sample, derivative_tolerance, tangent_contact_tolerance):
+			continue
 		var signed_distance: float = float(sample["signed_distance_m"])
 		if absf(signed_distance) <= sample_root_tolerance:
 			_append_unique_offset_root(
@@ -434,7 +448,12 @@ static func intersect_bounded_offset_curve_with_line(
 		var derivative_a: float = float(sample_a["signed_distance_derivative_m_per_t"])
 		var derivative_b: float = float(sample_b["signed_distance_derivative_m_per_t"])
 
-		if (value_a < 0.0 and value_b > 0.0) or (value_a > 0.0 and value_b < 0.0):
+		var endpoint_a_is_tangent_contact: bool = interval_index > 0 \
+				and _is_near_tangent_contact_sample(sample_a, derivative_tolerance, tangent_contact_tolerance)
+		var endpoint_b_is_tangent_contact: bool = interval_index + 1 < sample_count \
+				and _is_near_tangent_contact_sample(sample_b, derivative_tolerance, tangent_contact_tolerance)
+		if ((value_a < 0.0 and value_b > 0.0) or (value_a > 0.0 and value_b < 0.0)) \
+				and not endpoint_a_is_tangent_contact and not endpoint_b_is_tangent_contact:
 			var crossing_root: Dictionary = _refine_offset_signed_distance_root(
 				curve, span_index, lateral_offset_m, prepared_line,
 				parameter_a, parameter_b, value_a,
@@ -456,62 +475,45 @@ static func intersect_bounded_offset_curve_with_line(
 					stationary_parameter, prepared_line)
 				if bool(stationary_sample.get("valid", false)):
 					var stationary_value: float = float(stationary_sample["signed_distance_m"])
-					# Two crossings can lie inside one coarse interval. The endpoints
-					# then have the same sign, but the stationary value has the
-					# opposite sign. Split at the extremum and refine both roots.
-					var found_subinterval_crossing: bool = false
-					if (value_a < 0.0 and stationary_value > 0.0) \
-							or (value_a > 0.0 and stationary_value < 0.0):
-						var first_root: Dictionary = _refine_offset_signed_distance_root(
-							curve, span_index, lateral_offset_m, prepared_line,
-							parameter_a, stationary_parameter, value_a,
-							root_value_tolerance, parameter_tolerance)
-						if bool(first_root.get("valid", false)):
-							found_subinterval_crossing = true
-							_append_unique_offset_root(
-								root_parameters, float(first_root["t"]), duplicate_parameter_tolerance)
-					if (stationary_value < 0.0 and value_b > 0.0) \
-							or (stationary_value > 0.0 and value_b < 0.0):
-						var second_root: Dictionary = _refine_offset_signed_distance_root(
-							curve, span_index, lateral_offset_m, prepared_line,
-							stationary_parameter, parameter_b, stationary_value,
-							root_value_tolerance, parameter_tolerance)
-						if bool(second_root.get("valid", false)):
-							found_subinterval_crossing = true
-							_append_unique_offset_root(
-								root_parameters, float(second_root["t"]), duplicate_parameter_tolerance)
-					if not found_subinterval_crossing and absf(stationary_value) <= root_value_tolerance:
-						# No crossing on either side: accept only a numerically exact
-						# even-multiplicity tangent contact, not a close near-miss.
+					# A nominal double root can be represented by Vector3/Curve3D as
+					# a microscopic positive/negative dip, producing two artificial
+					# sign-changing roots. Coalesce that pair at the stationary point
+					# when its distance is within the explicit tangency tolerance.
+					if absf(stationary_value) <= tangent_contact_tolerance:
 						_append_unique_offset_root(
 							root_parameters, stationary_parameter, duplicate_parameter_tolerance)
-
-	# A stationary point may coincide exactly with a coarse sample. In that case
-	# derivative sign changes are split across two intervals, so detect a numerically
-	# exact tangency here only when neither adjacent interval contains a crossing.
+					else:
+						# Two real crossings can lie inside one coarse interval. The endpoints
+						# then have the same sign, while the stationary value has the
+						# opposite sign. Split at the extremum and refine both roots.
+						if (value_a < 0.0 and stationary_value > 0.0) \
+								or (value_a > 0.0 and stationary_value < 0.0):
+							var first_root: Dictionary = _refine_offset_signed_distance_root(
+								curve, span_index, lateral_offset_m, prepared_line,
+								parameter_a, stationary_parameter, value_a,
+								root_value_tolerance, parameter_tolerance)
+							if bool(first_root.get("valid", false)):
+								_append_unique_offset_root(
+									root_parameters, float(first_root["t"]), duplicate_parameter_tolerance)
+						if (stationary_value < 0.0 and value_b > 0.0) \
+								or (stationary_value > 0.0 and value_b < 0.0):
+							var second_root: Dictionary = _refine_offset_signed_distance_root(
+								curve, span_index, lateral_offset_m, prepared_line,
+								stationary_parameter, parameter_b, stationary_value,
+								root_value_tolerance, parameter_tolerance)
+							if bool(second_root.get("valid", false)):
+								_append_unique_offset_root(
+									root_parameters, float(second_root["t"]), duplicate_parameter_tolerance)
+	# A stationary point may coincide exactly with a coarse sample. Suppress the
+	# two adjacent sign-change brackets above and report the stationary contact once.
+	# The tolerance accounts for Curve3D/Vector3 coordinate quantization, while
+	# remaining well below the sub-millimetre near-miss rejection tolerance.
 	for sample_index in range(1, sample_count):
 		var stationary_sample: Dictionary = samples[sample_index]
 		if not bool(stationary_sample.get("valid", false)):
 			continue
-		var stationary_value: float = float(stationary_sample["signed_distance_m"])
-		var stationary_derivative: float = float(stationary_sample["signed_distance_derivative_m_per_t"])
-		if absf(stationary_derivative) > derivative_tolerance \
-				or absf(stationary_value) > root_value_tolerance:
-			continue
-		var previous_sample: Dictionary = samples[sample_index - 1]
-		var next_sample: Dictionary = samples[sample_index + 1]
-		var adjacent_crossing: bool = false
-		if bool(previous_sample.get("valid", false)):
-			var previous_value: float = float(previous_sample["signed_distance_m"])
-			if (previous_value < 0.0 and stationary_value > 0.0) \
-						or (previous_value > 0.0 and stationary_value < 0.0):
-				adjacent_crossing = true
-		if bool(next_sample.get("valid", false)):
-			var next_value: float = float(next_sample["signed_distance_m"])
-			if (stationary_value < 0.0 and next_value > 0.0) \
-						or (stationary_value > 0.0 and next_value < 0.0):
-				adjacent_crossing = true
-		if not adjacent_crossing:
+		if _is_near_tangent_contact_sample(
+				stationary_sample, derivative_tolerance, tangent_contact_tolerance):
 			_append_unique_offset_root(
 				root_parameters, float(stationary_sample["t"]), duplicate_parameter_tolerance)
 
@@ -601,6 +603,16 @@ static func intersect_bounded_offset_curve_with_line(
 		"curve_t_max": curve_t_max,
 		"lateral_offset_m": lateral_offset_m,
 	}
+
+
+static func _is_near_tangent_contact_sample(
+		sample: Dictionary,
+		derivative_tolerance: float,
+		contact_tolerance: float) -> bool:
+	if not bool(sample.get("valid", false)):
+		return false
+	return absf(float(sample["signed_distance_derivative_m_per_t"])) <= derivative_tolerance \
+			and absf(float(sample["signed_distance_m"])) <= contact_tolerance
 
 
 static func _evaluate_offset_line_sample(

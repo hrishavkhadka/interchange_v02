@@ -11,6 +11,7 @@ func _initialize() -> void:
 	_test_multiple_intersections_are_returned()
 	_test_two_roots_inside_one_coarse_interval()
 	_test_tangent_contact_without_sign_change()
+	_test_tangent_contact_at_sampled_stationary_point()
 	_test_near_miss_is_not_promoted_to_intersection()
 	_test_near_miss_at_sampled_stationary_point()
 	_test_parallel_submillimetre_near_miss_has_no_sampled_roots()
@@ -139,6 +140,26 @@ func _test_tangent_contact_without_sign_change() -> void:
 		_expect(candidates.size() == 1, "tangent contact is returned once")
 		if not candidates.is_empty():
 			_expect(absf(float(candidates[0]["t"]) - 0.463) < 0.0001, "stationary-point refinement locates the tangency")
+
+
+func _test_tangent_contact_at_sampled_stationary_point() -> void:
+	# z(t) = (t - 0.5)^2. The stationary contact coincides with a coarse sample;
+	# adjacent sample intervals must not turn coordinate quantization into two roots.
+	var curve := _make_cubic(
+		Vector3(0.0, 0.0, 0.25),
+		Vector3(10.0 / 3.0, 0.0, -1.0 / 12.0),
+		Vector3(20.0 / 3.0, 0.0, -1.0 / 12.0),
+		Vector3(10.0, 0.0, 0.25))
+	var tangent: Dictionary = _line(Vector3.ZERO, Vector3.RIGHT, -1.0, 11.0)
+	var result: Dictionary = Solver.intersect_bounded_offset_curve_with_line(
+		curve, 0, 0.0, tangent, Vector3(5.0, 0.0, 0.0), 10.0)
+	_expect(bool(result.get("valid", false)), "sampled tangent-contact query is valid")
+	_expect(bool(result.get("has_intersections", false)), "sampled even-multiplicity contact is detected")
+	if bool(result.get("has_intersections", false)):
+		var candidates: Array = result["intersections"]
+		_expect(candidates.size() == 1, "sampled tangent contact is returned once")
+		if not candidates.is_empty():
+			_expect(absf(float(candidates[0]["t"]) - 0.5) < 0.00001, "sampled tangent parameter is preserved")
 
 
 func _test_near_miss_is_not_promoted_to_intersection() -> void:

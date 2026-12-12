@@ -136,3 +136,9 @@ Default cadence is per-phase. Exception: if a phase uncovers a fact that would m
 - **Pass-through** — a waypoint where no lane-to-lane change happens (e.g. boundary between two collinear segments). Can be "promoted" to a real junction via `JunctionEditor`.
 - **Junction** — a `RoadNode` with ≥3 attached segments where turns happen.
 - **Chord** — the straight line between `segment.start_node.position` and `segment.end_node.position`. Valid geometry for straight segments only. **Do not use for projection on curved segments** (see `docs/pitfalls.md`).
+
+
+## Step 5B tangency correction
+
+- Godot's `Vector3`/`Curve3D` coordinate precision can represent an ideal double root as a microscopic two-root crossing. A dedicated `tangent_contact_tolerance_m` (default 1e-7 m) coalesces that double root into one stationary contact. Adjacent sign-change brackets are suppressed for the same contact, including when the stationary point lands exactly on a coarse sample. Genuine close roots with a larger stationary excursion remain independently refined; 0.5 mm near-misses remain rejected.
+- Added regression coverage for both off-sample and sampled tangent contacts.

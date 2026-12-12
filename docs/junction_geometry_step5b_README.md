@@ -46,8 +46,9 @@ The tangent station is a signed horizontal distance along the normalized XZ dire
 The solver samples the bounded source parameter interval (96 samples by default; configurable from 8 to 1024). It evaluates the true mathematical offset at each sample.
 
 - A sign change in signed distance to the tangent brackets an ordinary crossing and is refined by bisection.
-- A sign change in the signed-distance derivative brackets a stationary point. If the stationary point is within the stricter root-value tolerance of the tangent and neither side has a crossing, it is returned as a tangential contact even without a sign change. Stationary points that coincide with coarse samples receive the same strict root-value check. Curve-domain endpoints are also accepted only when they meet the sample-root tolerance; the looser residual tolerance is never used to invent an endpoint or tangential intersection.
-- If the stationary value has the opposite sign to both interval endpoints, the interval is split at that stationary point and both roots are independently refined. This prevents two close intersections within one coarse sample interval from being missed.
+- A sign change in the signed-distance derivative brackets a stationary point. If the stationary point is within `tangent_contact_tolerance_m`, it is returned once as a tangential contact even when Vector3/Curve3D coordinate quantization makes the represented curve dip a few nanometres to either side of the ideal double root. Adjacent sign-change brackets are suppressed for that contact. The same handling applies when the stationary point coincides with a coarse sample.
+- A stationary point outside the tangent-contact tolerance is not coalesced: if its value has the opposite sign to both interval endpoints, the interval is split there and both genuine roots are independently refined. This retains detection of close but distinct intersections.
+- Curve-domain endpoints and ordinary sampled roots still require the strict `sample_root_tolerance_m`; the looser residual tolerance is never used to invent an endpoint or ordinary crossing. The tangency-specific tolerance is separate and much smaller than the near-miss rejection test.
 - Coincident intervals are reported separately; the solver does not emit an arbitrary list of sampled points as isolated intersections.
 
 All accepted intersections are ordered by source `t`. Each candidate retains source position, tangent position, tangent station, horizontal residual, search-centre distance, and vertical-separation/elevation diagnostics. Candidate roots outside the finite tangent bounds or search radius are retained in `rejected_candidates` with a reason.
@@ -56,7 +57,8 @@ All accepted intersections are ordered by source `t`. Each candidate retains sou
 
 - `sample_count` — default 96, clamped to 8–1024.
 - `root_value_tolerance_m` — default 0.000000001 m for bisection convergence and exact tangent-contact acceptance.
-- `sample_root_tolerance_m` — default 0.000000001 m; only effectively exact sampled roots are accepted directly, avoiding duplicate approximate roots near shallow crossings. It is clamped so it can never exceed `root_value_tolerance_m`.
+- `sample_root_tolerance_m` — default 0.000000001 m; only effectively exact ordinary sampled roots are accepted directly, avoiding duplicate approximate roots near shallow crossings. It is clamped so it can never exceed `root_value_tolerance_m`.
+- `tangent_contact_tolerance_m` — default 0.0000001 m; compensates for single-precision `Vector3`/`Curve3D` quantization at a stationary double root. It coalesces only microscopic tangent-contact dips/pairs; the 0.5 mm near-miss regression remains rejected.
 - `residual_tolerance_m` — default 0.001 m. This only validates the final refined horizontal separation; it is not an intersection-detection threshold.
 - `station_tolerance_m` — default 0.00001 m.
 - `parameter_tolerance` — default 0.00000001.
