@@ -28,6 +28,19 @@ const DEFAULT_OFFSET_DUPLICATE_PARAMETER_TOLERANCE: float = 0.00001
 const DEFAULT_OFFSET_STATIONARY_DERIVATIVE_TOLERANCE: float = 0.0000001
 const DEFAULT_OFFSET_COINCIDENT_TOLERANCE_M: float = 0.00001
 const DEFAULT_OFFSET_COINCIDENT_DERIVATIVE_TOLERANCE: float = 0.00001
+const DEFAULT_CURVE_CURVE_CANDIDATE_PROXIMITY_M: float = 0.08
+const DEFAULT_CURVE_CURVE_CANDIDATE_WINDOW_PADDING_FRACTION: float = 0.25
+const DEFAULT_CURVE_CURVE_ROOT_TOLERANCE_M: float = 0.0001
+const DEFAULT_CURVE_CURVE_TANGENT_CONTACT_TOLERANCE_M: float = 0.00001
+const DEFAULT_CURVE_CURVE_TANGENT_PARALLEL_SINE: float = 0.01
+# Classification is deliberately much stricter than the solver's near-parallel
+# refinement threshold. A shallow but genuine crossing can have a small tangent
+# sine (e.g. the close-root regression is about 0.0021); it must not be labelled a
+# tangency merely because Newton refinement may benefit from the parallel fallback.
+const DEFAULT_CURVE_CURVE_TANGENT_CLASSIFICATION_SINE: float = 0.0001
+const DEFAULT_CURVE_CURVE_DUPLICATE_POSITION_TOLERANCE_M: float = 0.0001
+const DEFAULT_CURVE_CURVE_DUPLICATE_PARAMETER_TOLERANCE: float = 0.0001
+const MAX_CURVE_CURVE_SAMPLE_COUNT: int = 256
 
 const OffsetGeometry = preload("res://scripts/core/offset_curve_geometry.gd")
 
@@ -603,6 +616,971 @@ static func intersect_bounded_offset_curve_with_line(
 		"curve_t_max": curve_t_max,
 		"lateral_offset_m": lateral_offset_m,
 	}
+
+
+## Finds all distinct bounded intersections between two mathematical offset Bezier spans.
+## Each source is one cubic Curve3D span; callers aggregate across VirtualRoadPath spans.
+## The search is performed in XZ, while each curve retains its own 3D height at the
+## projected intersection. Tangential contacts are found through bounded closest-pair
+## refinement when the two local tangents are parallel and ordinary Newton refinement
+## becomes singular. Coincident intervals are classified separately from isolated roots.
+static func intersect_bounded_offset_curves(
+		curve_a: Curve3D,
+		span_index_a: int,
+		lateral_offset_a_m: float,
+		curve_b: Curve3D,
+		span_index_b: int,
+		lateral_offset_b_m: float,
+		search_center: Vector3,
+		max_search_radius_m: float,
+		curve_a_t_min: float = 0.0,
+		curve_a_t_max: float = 1.0,
+		curve_b_t_min: float = 0.0,
+		curve_b_t_max: float = 1.0,
+		options: Dictionary = {}) -> Dictionary:
+	if curve_a == null or curve_b == null:
+		return _invalid_result("curve_a_and_curve_b_must_not_be_null")
+	if curve_a.point_count < 2 or curve_b.point_count < 2:
+		return _invalid_result("both_curves_must_have_at_least_two_points")
+	if span_index_a < 0 or span_index_a >= curve_a.point_count - 1:
+		return _invalid_result("curve_a_span_index_out_of_range")
+	if span_index_b < 0 or span_index_b >= curve_b.point_count - 1:
+		return _invalid_result("curve_b_span_index_out_of_range")
+	if not _is_finite_float(lateral_offset_a_m) or not _is_finite_float(lateral_offset_b_m):
+		return _invalid_result("lateral_offsets_must_be_finite")
+	if not _valid_curve_parameter_bounds(curve_a_t_min, curve_a_t_max):
+		return _invalid_result("curve_a_parameter_bounds_must_be_increasing_within_zero_and_one")
+	if not _valid_curve_parameter_bounds(curve_b_t_min, curve_b_t_max):
+		return _invalid_result("curve_b_parameter_bounds_must_be_increasing_within_zero_and_one")
+	var search_bounds: Dictionary = _prepare_search_bounds(search_center, max_search_radius_m)
+	if not bool(search_bounds.get("valid", false)):
+		return search_bounds
+
+	var sample_count: int = clampi(
+		int(options.get("sample_count", DEFAULT_OFFSET_CURVE_SAMPLE_COUNT)),
+		MIN_OFFSET_CURVE_SAMPLE_COUNT,
+		MAX_CURVE_CURVE_SAMPLE_COUNT)
+	var candidate_proximity: float = maxf(
+		float(options.get("candidate_proximity_m", DEFAULT_CURVE_CURVE_CANDIDATE_PROXIMITY_M)), INPUT_EPSILON)
+	# Keep each refinement window local to its source chord pair. The former full-step
+	# padding could put two nearby crossings inside one minimization window, where a
+	# unimodal closest-pair refinement could retain only one of them.
+	var candidate_window_padding_fraction: float = clampf(
+		float(options.get(
+			"candidate_window_padding_fraction",
+			DEFAULT_CURVE_CURVE_CANDIDATE_WINDOW_PADDING_FRACTION)), 0.0, 0.5)
+	var root_tolerance: float = maxf(
+		float(options.get("root_tolerance_m", DEFAULT_CURVE_CURVE_ROOT_TOLERANCE_M)), INPUT_EPSILON)
+	var parameter_tolerance: float = maxf(
+		float(options.get("parameter_tolerance", DEFAULT_OFFSET_PARAMETER_TOLERANCE)),
+		INPUT_EPSILON)
+	var duplicate_parameter_tolerance: float = maxf(
+		float(options.get("duplicate_parameter_tolerance", DEFAULT_CURVE_CURVE_DUPLICATE_PARAMETER_TOLERANCE)), INPUT_EPSILON)
+	var duplicate_position_tolerance: float = maxf(
+		float(options.get("duplicate_position_tolerance_m", DEFAULT_CURVE_CURVE_DUPLICATE_POSITION_TOLERANCE_M)), INPUT_EPSILON)
+	var vertical_tolerance: float = maxf(
+		float(options.get("vertical_tolerance_m", DEFAULT_VERTICAL_TOLERANCE_M)), 0.0)
+	var coincident_tolerance: float = maxf(
+		float(options.get("coincident_tolerance_m", DEFAULT_OFFSET_COINCIDENT_TOLERANCE_M)),
+		INPUT_EPSILON)
+	var coincident_tangent_tolerance: float = clampf(
+		float(options.get("coincident_tangent_tolerance", 0.999)), 0.0, 1.0)
+
+	var samples_a: Array[Dictionary] = _sample_offset_span(
+		curve_a, span_index_a, lateral_offset_a_m,
+		curve_a_t_min, curve_a_t_max, sample_count)
+	var samples_b: Array[Dictionary] = _sample_offset_span(
+		curve_b, span_index_b, lateral_offset_b_m,
+		curve_b_t_min, curve_b_t_max, sample_count)
+	var valid_a: int = _count_valid_samples(samples_a)
+	var valid_b: int = _count_valid_samples(samples_b)
+	if valid_a < 2:
+		return _invalid_result("curve_a_has_fewer_than_two_valid_offset_samples")
+	if valid_b < 2:
+		return _invalid_result("curve_b_has_fewer_than_two_valid_offset_samples")
+
+	# A shared interval has infinitely many common points. Detect it before isolated
+	# candidate generation, so coincident paths don't produce one result per sample.
+	var coincident: Dictionary = _detect_coincident_offset_interval(
+		curve_a, span_index_a, lateral_offset_a_m, curve_a_t_min, curve_a_t_max,
+		curve_b, span_index_b, lateral_offset_b_m, curve_b_t_min, curve_b_t_max,
+		search_center, coincident_tolerance, coincident_tangent_tolerance)
+	if bool(coincident.get("is_coincident_interval", false)):
+		var coincident_center_distance: float = float(coincident.get("nearest_search_center_distance_m", INF))
+		var within_search_radius: bool = coincident_center_distance <= max_search_radius_m
+		return {
+			"valid": true,
+			"has_intersections": false,
+			"status": "coincident_or_overlapping_interval" if within_search_radius else "coincident_outside_search_radius",
+			"candidate_type": "coincident_offset_curve_interval",
+			"is_coincident_interval": true,
+			"has_bounded_overlap": within_search_radius,
+			"coincident_interval": coincident,
+			"minimum_vertical_separation_m": coincident.get("minimum_vertical_separation_m", INF),
+			"maximum_vertical_separation_m": coincident.get("maximum_vertical_separation_m", INF),
+			"elevation_compatible": float(coincident.get("minimum_vertical_separation_m", INF)) < vertical_tolerance,
+			"is_grade_separated": float(coincident.get("minimum_vertical_separation_m", INF)) >= vertical_tolerance,
+			"is_mixed_elevation": float(coincident.get("minimum_vertical_separation_m", INF)) < vertical_tolerance \
+					and float(coincident.get("maximum_vertical_separation_m", INF)) >= vertical_tolerance,
+			"curve_a_id": options.get("curve_a_id", "offset_curve_a"),
+			"curve_b_id": options.get("curve_b_id", "offset_curve_b"),
+			"span_index_a": span_index_a,
+			"span_index_b": span_index_b,
+		}
+
+	var candidate_pairs: Array[Dictionary] = []
+	var chord_crossing_candidate_pair_count: int = 0
+	var parameter_step_a: float = (curve_a_t_max - curve_a_t_min) / float(sample_count)
+	var parameter_step_b: float = (curve_b_t_max - curve_b_t_min) / float(sample_count)
+	# Non-crossing chord pairs can seed the same even-multiplicity contact from
+	# adjacent cells. Their independent bounded minimizations may finish at slightly
+	# different sub-tolerance parameters. Consolidate only those tangent candidates
+	# within half a source sample cell; transverse chord-crossing roots keep the
+	# stricter duplicate tolerances so genuinely close crossings remain distinct.
+	var tangent_duplicate_parameter_tolerance_a: float = maxf(
+		duplicate_parameter_tolerance, parameter_step_a * 0.5)
+	var tangent_duplicate_parameter_tolerance_b: float = maxf(
+		duplicate_parameter_tolerance, parameter_step_b * 0.5)
+	var tangent_contact_candidate_count: int = 0
+	var tangent_contact_merge_count: int = 0
+	for index_a in range(sample_count):
+		var sample_a0: Dictionary = samples_a[index_a]
+		var sample_a1: Dictionary = samples_a[index_a + 1]
+		if not bool(sample_a0.get("valid", false)) or not bool(sample_a1.get("valid", false)):
+			continue
+		var point_a0: Vector2 = _to_xz(sample_a0["position"])
+		var point_a1: Vector2 = _to_xz(sample_a1["position"])
+		var bounds_a: Rect2 = _segment_bounds(point_a0, point_a1)
+
+		for index_b in range(sample_count):
+			var sample_b0: Dictionary = samples_b[index_b]
+			var sample_b1: Dictionary = samples_b[index_b + 1]
+			if not bool(sample_b0.get("valid", false)) or not bool(sample_b1.get("valid", false)):
+				continue
+			var point_b0: Vector2 = _to_xz(sample_b0["position"])
+			var point_b1: Vector2 = _to_xz(sample_b1["position"])
+			var bounds_b: Rect2 = _segment_bounds(point_b0, point_b1)
+			if not _expanded_rects_intersect(bounds_a, bounds_b, candidate_proximity):
+				continue
+
+			var chord_pair: Dictionary = _closest_segment_pair_xz(
+				point_a0, point_a1, point_b0, point_b1)
+			var chord_separation: float = float(chord_pair["separation_m"])
+			if chord_separation > candidate_proximity:
+				continue
+
+			var initial_t_a: float = lerpf(
+				float(sample_a0["t"]), float(sample_a1["t"]),
+				float(chord_pair["fraction_a"]))
+			var initial_t_b: float = lerpf(
+				float(sample_b0["t"]), float(sample_b1["t"]),
+				float(chord_pair["fraction_b"]))
+			var chord_crosses: bool = _finite_segments_intersect_xz(
+				point_a0, point_a1, point_b0, point_b1)
+			if chord_crosses:
+				chord_crossing_candidate_pair_count += 1
+			var padding_a: float = parameter_step_a * candidate_window_padding_fraction
+			var padding_b: float = parameter_step_b * candidate_window_padding_fraction
+			candidate_pairs.append({
+				"initial_t_a": initial_t_a,
+				"initial_t_b": initial_t_b,
+				"t_a_min": maxf(curve_a_t_min, float(sample_a0["t"]) - padding_a),
+				"t_a_max": minf(curve_a_t_max, float(sample_a1["t"]) + padding_a),
+				"t_b_min": maxf(curve_b_t_min, float(sample_b0["t"]) - padding_b),
+				"t_b_max": minf(curve_b_t_max, float(sample_b1["t"]) + padding_b),
+				"chord_separation_m": chord_separation,
+				"chord_crosses": chord_crosses,
+			})
+
+	var intersections: Array[Dictionary] = []
+	var rejected_candidates: Array[Dictionary] = []
+	var nearest_rejected_residual: float = INF
+	for candidate_pair in candidate_pairs:
+		var refined: Dictionary = _refine_offset_curve_pair(
+			curve_a, span_index_a, lateral_offset_a_m,
+			curve_b, span_index_b, lateral_offset_b_m,
+			float(candidate_pair["initial_t_a"]), float(candidate_pair["initial_t_b"]),
+			float(candidate_pair["t_a_min"]), float(candidate_pair["t_a_max"]),
+			float(candidate_pair["t_b_min"]), float(candidate_pair["t_b_max"]),
+			curve_a_t_min, curve_a_t_max, curve_b_t_min, curve_b_t_max,
+			bool(candidate_pair.get("chord_crosses", false)),
+			root_tolerance, parameter_tolerance)
+		if not bool(refined.get("valid", false)):
+			var rejected_residual: float = float(refined.get("horizontal_residual_m", INF))
+			nearest_rejected_residual = minf(nearest_rejected_residual, rejected_residual)
+			if rejected_candidates.size() < 24:
+				rejected_candidates.append({
+					"initial_t_a": candidate_pair["initial_t_a"],
+					"initial_t_b": candidate_pair["initial_t_b"],
+					"horizontal_residual_m": rejected_residual,
+					"reason": str(refined.get("reason", "curve_pair_refinement_failed")),
+				})
+			continue
+
+		var position_a: Vector3 = refined["position_a"]
+		var position_b: Vector3 = refined["position_b"]
+		var point_a_xz: Vector2 = _to_xz(position_a)
+		var point_b_xz: Vector2 = _to_xz(position_b)
+		var midpoint_xz: Vector2 = (point_a_xz + point_b_xz) * 0.5
+		var distance_from_center: float = midpoint_xz.distance_to(_to_xz(search_center))
+		var rejection_reason: String = ""
+		if distance_from_center > max_search_radius_m + parameter_tolerance:
+			rejection_reason = "outside_search_radius"
+		if rejection_reason.is_empty():
+			var tangent_evaluation_a: Dictionary = OffsetGeometry.evaluate(
+				curve_a, span_index_a, float(refined["t_a"]), lateral_offset_a_m)
+			var tangent_evaluation_b: Dictionary = OffsetGeometry.evaluate(
+				curve_b, span_index_b, float(refined["t_b"]), lateral_offset_b_m)
+			var tangent_sine: float = 1.0
+			if bool(tangent_evaluation_a.get("valid", false)) \
+					and bool(tangent_evaluation_b.get("valid", false)):
+				var derivative_a: Vector3 = tangent_evaluation_a["derivative"]
+				var derivative_b: Vector3 = tangent_evaluation_b["derivative"]
+				var tangent_a: Vector2 = Vector2(derivative_a.x, derivative_a.z)
+				var tangent_b: Vector2 = Vector2(derivative_b.x, derivative_b.z)
+				var tangent_product: float = tangent_a.length() * tangent_b.length()
+				if tangent_product > INPUT_EPSILON:
+					tangent_sine = absf(tangent_a.cross(tangent_b)) / tangent_product
+			var is_tangent_contact: bool = not bool(candidate_pair.get("chord_crosses", false)) \
+					and tangent_sine <= DEFAULT_CURVE_CURVE_TANGENT_CLASSIFICATION_SINE
+			if is_tangent_contact:
+				tangent_contact_candidate_count += 1
+			var intersection: Dictionary = {
+				"candidate_type": "offset_curve_curve_intersection",
+				"coordinate_space": "XZ",
+				"is_actual_intersection": true,
+				"is_bounded_intersection": true,
+				"span_index_a": span_index_a,
+				"t_a": float(refined["t_a"]),
+				"lateral_offset_a_m": lateral_offset_a_m,
+				"curve_position_a": position_a,
+				"span_index_b": span_index_b,
+				"t_b": float(refined["t_b"]),
+				"lateral_offset_b_m": lateral_offset_b_m,
+				"curve_position_b": position_b,
+				"point_xz": midpoint_xz,
+				"midpoint_3d": (position_a + position_b) * 0.5,
+				"horizontal_residual_m": float(refined["horizontal_residual_m"]),
+				"is_tangent_contact": is_tangent_contact,
+				# Preserve the sampling evidence used to reach this result. Adjacent
+				# non-crossing chord pairs can all converge to the same flat tangency,
+				# even when float precision makes their final tangent-sine estimates
+				# differ slightly. This lets deduplication merge only that seed family
+				# without merging genuine roots seeded by crossing chords.
+				"chord_crossing_seed": bool(candidate_pair.get("chord_crosses", false)),
+				"tangent_sine": tangent_sine,
+				"tangent_classification_sine_threshold": DEFAULT_CURVE_CURVE_TANGENT_CLASSIFICATION_SINE,
+				"distance_from_search_center_m": distance_from_center,
+				"vertical_separation_m": absf(position_a.y - position_b.y),
+				"elevation_compatible": absf(position_a.y - position_b.y) < vertical_tolerance,
+				"is_grade_separated": absf(position_a.y - position_b.y) >= vertical_tolerance,
+				"curve_a_id": options.get("curve_a_id", "offset_curve_a"),
+				"curve_b_id": options.get("curve_b_id", "offset_curve_b"),
+			}
+			var merged_tangent_candidate: bool = _append_unique_curve_curve_intersection(
+				intersections, intersection,
+				duplicate_position_tolerance, duplicate_parameter_tolerance,
+				tangent_duplicate_parameter_tolerance_a,
+				tangent_duplicate_parameter_tolerance_b)
+			if merged_tangent_candidate:
+				tangent_contact_merge_count += 1
+		else:
+			if rejected_candidates.size() < 24:
+				rejected_candidates.append({
+					"t_a": refined["t_a"],
+					"t_b": refined["t_b"],
+					"horizontal_residual_m": refined["horizontal_residual_m"],
+					"reason": rejection_reason,
+				})
+
+	_sort_curve_curve_intersections(intersections)
+	var status: String = "no_intersection"
+	if not intersections.is_empty():
+		status = "intersections_found"
+	elif not rejected_candidates.is_empty():
+		status = "all_candidates_rejected"
+	return {
+		"valid": true,
+		"has_intersections": not intersections.is_empty(),
+		"status": status,
+		"candidate_type": "offset_curve_curve_intersection",
+		"intersections": intersections,
+		"rejected_candidates": rejected_candidates,
+		"intersection_count": intersections.size(),
+		"rejected_candidate_count": rejected_candidates.size(),
+		"raw_candidate_pair_count": candidate_pairs.size(),
+		"chord_crossing_candidate_pair_count": chord_crossing_candidate_pair_count,
+		"tangent_contact_candidate_count": tangent_contact_candidate_count,
+		"tangent_contact_merge_count": tangent_contact_merge_count,
+		"tangent_classification_sine_threshold": DEFAULT_CURVE_CURVE_TANGENT_CLASSIFICATION_SINE,
+		"tangent_duplicate_parameter_tolerance_a": tangent_duplicate_parameter_tolerance_a,
+		"tangent_duplicate_parameter_tolerance_b": tangent_duplicate_parameter_tolerance_b,
+		"candidate_window_padding_fraction": candidate_window_padding_fraction,
+		"nearest_rejected_residual_m": nearest_rejected_residual,
+		"sample_count_a": sample_count + 1,
+		"sample_count_b": sample_count + 1,
+		"invalid_sample_count_a": samples_a.size() - valid_a,
+		"invalid_sample_count_b": samples_b.size() - valid_b,
+		"curve_a_id": options.get("curve_a_id", "offset_curve_a"),
+		"curve_b_id": options.get("curve_b_id", "offset_curve_b"),
+		"span_index_a": span_index_a,
+		"span_index_b": span_index_b,
+		"curve_a_t_min": curve_a_t_min,
+		"curve_a_t_max": curve_a_t_max,
+		"curve_b_t_min": curve_b_t_min,
+		"curve_b_t_max": curve_b_t_max,
+	}
+
+
+static func _valid_curve_parameter_bounds(parameter_min: float, parameter_max: float) -> bool:
+	return _is_finite_float(parameter_min) and _is_finite_float(parameter_max) \
+			and parameter_min >= 0.0 and parameter_max <= 1.0 \
+			and parameter_max > parameter_min
+
+
+static func _sample_offset_span(
+		curve: Curve3D,
+		span_index: int,
+		lateral_offset_m: float,
+		parameter_min: float,
+		parameter_max: float,
+		sample_count: int) -> Array[Dictionary]:
+	var samples: Array[Dictionary] = []
+	for sample_index in range(sample_count + 1):
+		var fraction: float = float(sample_index) / float(sample_count)
+		var parameter: float = lerpf(parameter_min, parameter_max, fraction)
+		var evaluated: Dictionary = OffsetGeometry.evaluate(
+			curve, span_index, parameter, lateral_offset_m)
+		if bool(evaluated.get("valid", false)):
+			samples.append({
+				"valid": true,
+				"t": parameter,
+				"position": evaluated["position"],
+				"derivative": evaluated["derivative"],
+			})
+		else:
+			samples.append({"valid": false, "t": parameter, "reason": evaluated.get("reason", "invalid_offset_sample")})
+	return samples
+
+
+static func _count_valid_samples(samples: Array[Dictionary]) -> int:
+	var count: int = 0
+	for sample in samples:
+		if bool(sample.get("valid", false)):
+			count += 1
+	return count
+
+
+static func _segment_bounds(point_a: Vector2, point_b: Vector2) -> Rect2:
+	var minimum := Vector2(minf(point_a.x, point_b.x), minf(point_a.y, point_b.y))
+	var maximum := Vector2(maxf(point_a.x, point_b.x), maxf(point_a.y, point_b.y))
+	return Rect2(minimum, maximum - minimum)
+
+
+static func _expanded_rects_intersect(bounds_a: Rect2, bounds_b: Rect2, expansion: float) -> bool:
+	var a_min: Vector2 = bounds_a.position - Vector2.ONE * expansion
+	var a_max: Vector2 = bounds_a.end + Vector2.ONE * expansion
+	var b_min: Vector2 = bounds_b.position - Vector2.ONE * expansion
+	var b_max: Vector2 = bounds_b.end + Vector2.ONE * expansion
+	return a_min.x <= b_max.x and a_max.x >= b_min.x \
+			and a_min.y <= b_max.y and a_max.y >= b_min.y
+
+
+## Returns true only when the two finite XZ chords cross (including endpoint contact).
+## Parallel/collinear chords are handled by closest-pair/coincident logic instead.
+static func _finite_segments_intersect_xz(
+		point_a0: Vector2,
+		point_a1: Vector2,
+		point_b0: Vector2,
+		point_b1: Vector2) -> bool:
+	var direction_a: Vector2 = point_a1 - point_a0
+	var direction_b: Vector2 = point_b1 - point_b0
+	var denominator: float = direction_a.cross(direction_b)
+	var scale: float = direction_a.length() * direction_b.length()
+	if scale <= INPUT_EPSILON or absf(denominator) <= scale * 0.00000001:
+		return false
+	var relative: Vector2 = point_b0 - point_a0
+	var fraction_a: float = relative.cross(direction_b) / denominator
+	var fraction_b: float = relative.cross(direction_a) / denominator
+	const FRACTION_TOLERANCE: float = 0.000001
+	return fraction_a >= -FRACTION_TOLERANCE \
+			and fraction_a <= 1.0 + FRACTION_TOLERANCE \
+			and fraction_b >= -FRACTION_TOLERANCE \
+			and fraction_b <= 1.0 + FRACTION_TOLERANCE
+
+
+static func _closest_segment_pair_xz(
+		point_a0: Vector2,
+		point_a1: Vector2,
+		point_b0: Vector2,
+		point_b1: Vector2) -> Dictionary:
+	# Standard finite-segment closest-pair solution. It handles crossing, parallel,
+	# collinear, endpoint-clamped, and degenerate chords without relying on a line
+	# intersection formula whose parameters can be wrong after segment clamping.
+	var direction_a: Vector2 = point_a1 - point_a0
+	var direction_b: Vector2 = point_b1 - point_b0
+	var relative: Vector2 = point_a0 - point_b0
+	var length_a_sq: float = direction_a.length_squared()
+	var length_b_sq: float = direction_b.length_squared()
+	var dot_ab: float = direction_a.dot(direction_b)
+	var dot_a_relative: float = direction_a.dot(relative)
+	var dot_b_relative: float = direction_b.dot(relative)
+	var fraction_a: float = 0.0
+	var fraction_b: float = 0.0
+	if length_a_sq <= INPUT_EPSILON and length_b_sq <= INPUT_EPSILON:
+		fraction_a = 0.0
+		fraction_b = 0.0
+	elif length_a_sq <= INPUT_EPSILON:
+		fraction_a = 0.0
+		fraction_b = clampf(dot_b_relative / length_b_sq, 0.0, 1.0)
+	elif length_b_sq <= INPUT_EPSILON:
+		fraction_b = 0.0
+		fraction_a = clampf(-dot_a_relative / length_a_sq, 0.0, 1.0)
+	else:
+		var denominator: float = length_a_sq * length_b_sq - dot_ab * dot_ab
+		if absf(denominator) > INPUT_EPSILON:
+			fraction_a = clampf(
+				(dot_ab * dot_b_relative - dot_a_relative * length_b_sq) / denominator,
+				0.0, 1.0)
+		else:
+			fraction_a = 0.0
+		fraction_b = (dot_ab * fraction_a + dot_b_relative) / length_b_sq
+		if fraction_b < 0.0:
+			fraction_b = 0.0
+			fraction_a = clampf(-dot_a_relative / length_a_sq, 0.0, 1.0)
+		elif fraction_b > 1.0:
+			fraction_b = 1.0
+			fraction_a = clampf((dot_ab - dot_a_relative) / length_a_sq, 0.0, 1.0)
+	var closest_a: Vector2 = point_a0 + direction_a * fraction_a
+	var closest_b: Vector2 = point_b0 + direction_b * fraction_b
+	return {
+		"fraction_a": fraction_a,
+		"fraction_b": fraction_b,
+		"point_a": closest_a,
+		"point_b": closest_b,
+		"separation_m": closest_a.distance_to(closest_b),
+	}
+
+
+static func _detect_coincident_offset_interval(
+		curve_a: Curve3D,
+		span_a: int,
+		offset_a: float,
+		t_min_a: float,
+		t_max_a: float,
+		curve_b: Curve3D,
+		span_b: int,
+		offset_b: float,
+		t_min_b: float,
+		t_max_b: float,
+		search_center: Vector3,
+		position_tolerance: float,
+		tangent_dot_tolerance: float) -> Dictionary:
+	var forward: Dictionary = _find_coincident_run(
+		curve_a, span_a, offset_a, t_min_a, t_max_a,
+		curve_b, span_b, offset_b, t_min_b, t_max_b,
+		search_center, position_tolerance, tangent_dot_tolerance)
+	if bool(forward.get("is_coincident_interval", false)):
+		return forward
+	var reverse: Dictionary = _find_coincident_run(
+		curve_b, span_b, offset_b, t_min_b, t_max_b,
+		curve_a, span_a, offset_a, t_min_a, t_max_a,
+		search_center, position_tolerance, tangent_dot_tolerance)
+	if bool(reverse.get("is_coincident_interval", false)):
+		reverse["is_reversed_source_order"] = true
+		return reverse
+	return {"is_coincident_interval": false}
+
+
+static func _find_coincident_run(
+		source_curve: Curve3D,
+		source_span: int,
+		source_offset: float,
+		source_t_min: float,
+		source_t_max: float,
+		target_curve: Curve3D,
+		target_span: int,
+		target_offset: float,
+		target_t_min: float,
+		target_t_max: float,
+		search_center: Vector3,
+		position_tolerance: float,
+		tangent_dot_tolerance: float) -> Dictionary:
+	const COINCIDENT_SAMPLE_COUNT: int = 24
+	var run_start: int = -1
+	var run_end: int = -1
+	var best_start: int = -1
+	var best_end: int = -1
+	var best_run_minimum_separation: float = INF
+	var best_run_nearest_center_distance: float = INF
+	var best_run_minimum_vertical_separation: float = INF
+	var best_run_maximum_vertical_separation: float = -INF
+	var minimum_separation: float = INF
+	var run_nearest_center_distance: float = INF
+	var run_minimum_vertical_separation: float = INF
+	var run_maximum_vertical_separation: float = -INF
+	for sample_index in range(COINCIDENT_SAMPLE_COUNT + 1):
+		var source_t: float = lerpf(
+			source_t_min, source_t_max,
+			float(sample_index) / float(COINCIDENT_SAMPLE_COUNT))
+		var source_result: Dictionary = OffsetGeometry.evaluate(
+			source_curve, source_span, source_t, source_offset)
+		var matches: bool = false
+		var separation: float = INF
+		var center_distance: float = INF
+		var vertical_separation: float = INF
+		if bool(source_result.get("valid", false)):
+			var source_position: Vector3 = source_result["position"]
+			var closest_target: Dictionary = _closest_parameter_to_offset_point(
+				target_curve, target_span, target_offset,
+				_to_xz(source_position), target_t_min, target_t_max, 32, 24)
+			if bool(closest_target.get("valid", false)):
+				separation = float(closest_target["separation_m"])
+				var target_result: Dictionary = OffsetGeometry.evaluate(
+					target_curve, target_span, float(closest_target["t"]), target_offset)
+				if bool(target_result.get("valid", false)):
+					var target_position: Vector3 = target_result["position"]
+					vertical_separation = absf(source_position.y - target_position.y)
+					var source_tangent := Vector2(source_result["derivative"].x, source_result["derivative"].z)
+					var target_tangent := Vector2(target_result["derivative"].x, target_result["derivative"].z)
+					if source_tangent.length_squared() > INPUT_EPSILON \
+							and target_tangent.length_squared() > INPUT_EPSILON:
+						var alignment: float = absf(source_tangent.normalized().dot(target_tangent.normalized()))
+						matches = separation <= position_tolerance and alignment >= tangent_dot_tolerance
+			if matches:
+				center_distance = _to_xz(source_position).distance_to(_to_xz(search_center))
+		if matches:
+			if run_start < 0:
+				run_start = sample_index
+				run_minimum_vertical_separation = INF
+				run_maximum_vertical_separation = -INF
+				run_nearest_center_distance = INF
+				minimum_separation = INF
+			run_end = sample_index
+			minimum_separation = minf(minimum_separation, separation)
+			run_nearest_center_distance = minf(run_nearest_center_distance, center_distance)
+			run_minimum_vertical_separation = minf(run_minimum_vertical_separation, vertical_separation)
+			run_maximum_vertical_separation = maxf(run_maximum_vertical_separation, vertical_separation)
+		else:
+			if run_start >= 0 and run_end - run_start + 1 > best_end - best_start + 1:
+				best_start = run_start
+				best_end = run_end
+				best_run_minimum_separation = minimum_separation
+				best_run_nearest_center_distance = run_nearest_center_distance
+				best_run_minimum_vertical_separation = run_minimum_vertical_separation
+				best_run_maximum_vertical_separation = run_maximum_vertical_separation
+			run_start = -1
+			run_end = -1
+			minimum_separation = INF
+			run_nearest_center_distance = INF
+			run_minimum_vertical_separation = INF
+			run_maximum_vertical_separation = -INF
+	if run_start >= 0 and run_end - run_start + 1 > best_end - best_start + 1:
+		best_start = run_start
+		best_end = run_end
+		best_run_minimum_separation = minimum_separation
+		best_run_nearest_center_distance = run_nearest_center_distance
+		best_run_minimum_vertical_separation = run_minimum_vertical_separation
+		best_run_maximum_vertical_separation = run_maximum_vertical_separation
+	if best_start >= 0 and best_end - best_start >= 2:
+		return {
+			"is_coincident_interval": true,
+			"source_t_min": lerpf(source_t_min, source_t_max, float(best_start) / COINCIDENT_SAMPLE_COUNT),
+			"source_t_max": lerpf(source_t_min, source_t_max, float(best_end) / COINCIDENT_SAMPLE_COUNT),
+			"minimum_separation_m": best_run_minimum_separation,
+			"nearest_search_center_distance_m": best_run_nearest_center_distance,
+			"minimum_vertical_separation_m": best_run_minimum_vertical_separation,
+			"maximum_vertical_separation_m": best_run_maximum_vertical_separation,
+			"sample_run_count": best_end - best_start + 1,
+		}
+	return {"is_coincident_interval": false}
+
+
+static func _closest_parameter_to_offset_point(
+		curve: Curve3D,
+		span_index: int,
+		lateral_offset_m: float,
+		target_xz: Vector2,
+		parameter_min: float,
+		parameter_max: float,
+		coarse_sample_count: int = 32,
+		golden_iterations: int = 32) -> Dictionary:
+	var best_t: float = parameter_min
+	var best_distance_sq: float = INF
+	for sample_index in range(coarse_sample_count + 1):
+		var candidate_t: float = lerpf(
+			parameter_min, parameter_max,
+			float(sample_index) / float(coarse_sample_count))
+		var evaluated: Dictionary = OffsetGeometry.evaluate(
+			curve, span_index, candidate_t, lateral_offset_m)
+		if not bool(evaluated.get("valid", false)):
+			continue
+		var distance_sq: float = _to_xz(evaluated["position"]).distance_squared_to(target_xz)
+		if distance_sq < best_distance_sq:
+			best_distance_sq = distance_sq
+			best_t = candidate_t
+	if best_distance_sq == INF:
+		return {"valid": false, "reason": "target_offset_curve_has_no_valid_samples"}
+	var sample_step: float = (parameter_max - parameter_min) / float(coarse_sample_count)
+	var low: float = maxf(parameter_min, best_t - sample_step)
+	var high: float = minf(parameter_max, best_t + sample_step)
+	const GOLDEN_RATIO: float = 0.6180339887498948
+	var left_probe: float = high - (high - low) * GOLDEN_RATIO
+	var right_probe: float = low + (high - low) * GOLDEN_RATIO
+	var left_value: float = _offset_point_distance_squared(
+		curve, span_index, lateral_offset_m, left_probe, target_xz)
+	var right_value: float = _offset_point_distance_squared(
+		curve, span_index, lateral_offset_m, right_probe, target_xz)
+	for _iteration in range(golden_iterations):
+		if left_value <= right_value:
+			high = right_probe
+			right_probe = left_probe
+			right_value = left_value
+			left_probe = high - (high - low) * GOLDEN_RATIO
+			left_value = _offset_point_distance_squared(
+				curve, span_index, lateral_offset_m, left_probe, target_xz)
+		else:
+			low = left_probe
+			left_probe = right_probe
+			left_value = right_value
+			right_probe = low + (high - low) * GOLDEN_RATIO
+			right_value = _offset_point_distance_squared(
+				curve, span_index, lateral_offset_m, right_probe, target_xz)
+	var refined_t: float = (low + high) * 0.5
+	var refined_distance_sq: float = _offset_point_distance_squared(
+		curve, span_index, lateral_offset_m, refined_t, target_xz)
+	if best_distance_sq < refined_distance_sq:
+		refined_t = best_t
+		refined_distance_sq = best_distance_sq
+	return {
+		"valid": true,
+		"t": refined_t,
+		"separation_m": sqrt(maxf(0.0, refined_distance_sq)),
+	}
+
+
+static func _offset_point_distance_squared(
+		curve: Curve3D,
+		span_index: int,
+		lateral_offset_m: float,
+		parameter: float,
+		target_xz: Vector2) -> float:
+	var evaluated: Dictionary = OffsetGeometry.evaluate(
+		curve, span_index, parameter, lateral_offset_m)
+	if not bool(evaluated.get("valid", false)):
+		return INF
+	return _to_xz(evaluated["position"]).distance_squared_to(target_xz)
+
+
+static func _refine_offset_curve_pair(
+		curve_a: Curve3D,
+		span_a: int,
+		offset_a: float,
+		curve_b: Curve3D,
+		span_b: int,
+		offset_b: float,
+		initial_t_a: float,
+		initial_t_b: float,
+		t_a_min: float,
+		t_a_max: float,
+		t_b_min: float,
+		t_b_max: float,
+		global_t_a_min: float,
+		global_t_a_max: float,
+		global_t_b_min: float,
+		global_t_b_max: float,
+		prefer_transverse_refinement: bool,
+		root_tolerance: float,
+		parameter_tolerance: float) -> Dictionary:
+	var t_a: float = clampf(initial_t_a, t_a_min, t_a_max)
+	var t_b: float = clampf(initial_t_b, t_b_min, t_b_max)
+	for _iteration in range(24):
+		var evaluated_a: Dictionary = OffsetGeometry.evaluate(curve_a, span_a, t_a, offset_a)
+		var evaluated_b: Dictionary = OffsetGeometry.evaluate(curve_b, span_b, t_b, offset_b)
+		if not bool(evaluated_a.get("valid", false)) or not bool(evaluated_b.get("valid", false)):
+			break
+		var position_a: Vector3 = evaluated_a["position"]
+		var position_b: Vector3 = evaluated_b["position"]
+		var delta_position: Vector2 = _to_xz(position_b) - _to_xz(position_a)
+		var residual: float = delta_position.length()
+		var derivative_a := Vector2(evaluated_a["derivative"].x, evaluated_a["derivative"].z)
+		var derivative_b := Vector2(evaluated_b["derivative"].x, evaluated_b["derivative"].z)
+		var derivative_product: float = derivative_a.length() * derivative_b.length()
+		var determinant: float = derivative_a.cross(derivative_b)
+		var tangent_sine: float = absf(determinant) / derivative_product if derivative_product > INPUT_EPSILON else 0.0
+		if residual <= root_tolerance and not prefer_transverse_refinement:
+			# A non-crossing seed may be a tangent contact. Accept a clearly transverse
+			# result directly; otherwise refine it as a bounded closest-pair minimum.
+			if tangent_sine > DEFAULT_CURVE_CURVE_TANGENT_PARALLEL_SINE:
+				return _curve_pair_refinement_result(t_a, t_b, position_a, position_b, residual)
+			break
+		if absf(determinant) <= 0.00000001:
+			if prefer_transverse_refinement and residual <= root_tolerance:
+				return _curve_pair_refinement_result(t_a, t_b, position_a, position_b, residual)
+			break
+		var delta_t_a: float = delta_position.cross(derivative_b) / determinant
+		var delta_t_b: float = delta_position.cross(derivative_a) / determinant
+		var accepted: bool = false
+		var damping: float = 1.0
+		for _line_search in range(8):
+			var trial_t_a: float = clampf(t_a + delta_t_a * damping, t_a_min, t_a_max)
+			var trial_t_b: float = clampf(t_b + delta_t_b * damping, t_b_min, t_b_max)
+			var trial_a: Dictionary = OffsetGeometry.evaluate(curve_a, span_a, trial_t_a, offset_a)
+			var trial_b: Dictionary = OffsetGeometry.evaluate(curve_b, span_b, trial_t_b, offset_b)
+			if bool(trial_a.get("valid", false)) and bool(trial_b.get("valid", false)):
+				var trial_residual: float = _to_xz(trial_a["position"]).distance_to(_to_xz(trial_b["position"]))
+				if trial_residual < residual:
+					t_a = trial_t_a
+					t_b = trial_t_b
+					accepted = true
+					break
+			damping *= 0.5
+		if not accepted:
+			if prefer_transverse_refinement and residual <= root_tolerance:
+				return _curve_pair_refinement_result(t_a, t_b, position_a, position_b, residual)
+			break
+		if absf(delta_t_a * damping) <= parameter_tolerance \
+				and absf(delta_t_b * damping) <= parameter_tolerance:
+			break
+
+	# For tangencies and nearly parallel contacts, minimize the distance between the
+	# actual offset functions as a nested bounded 1D problem. Alternating projections
+	# alone can stall along the shared tangent direction (e.g. a parabola touching a
+	# straight line), producing many nearby sub-tolerance pseudo-roots.
+	var closest: Dictionary = _minimize_bounded_offset_curve_pair(
+		curve_a, span_a, offset_a, curve_b, span_b, offset_b,
+		t_a_min, t_a_max, t_b_min, t_b_max)
+	if not bool(closest.get("valid", false)):
+		return closest
+	var final_t_a: float = float(closest["t_a"])
+	var final_t_b: float = float(closest["t_b"])
+	var final_position_a: Vector3 = closest["position_a"]
+	var final_position_b: Vector3 = closest["position_b"]
+	var final_residual: float = float(closest["horizontal_residual_m"])
+	var local_boundary_tolerance: float = maxf(parameter_tolerance * 4.0, 0.000001)
+	var hit_interior_local_boundary: bool = (
+		(absf(final_t_a - t_a_min) <= local_boundary_tolerance and t_a_min > global_t_a_min + local_boundary_tolerance)
+		or (absf(final_t_a - t_a_max) <= local_boundary_tolerance and t_a_max < global_t_a_max - local_boundary_tolerance)
+		or (absf(final_t_b - t_b_min) <= local_boundary_tolerance and t_b_min > global_t_b_min + local_boundary_tolerance)
+		or (absf(final_t_b - t_b_max) <= local_boundary_tolerance and t_b_max < global_t_b_max - local_boundary_tolerance)
+	)
+	if hit_interior_local_boundary:
+		return {
+			"valid": false,
+			"reason": "closest_pair_stopped_at_candidate_window_boundary",
+			"horizontal_residual_m": final_residual,
+		}
+	var final_a: Dictionary = OffsetGeometry.evaluate(curve_a, span_a, final_t_a, offset_a)
+	var final_b: Dictionary = OffsetGeometry.evaluate(curve_b, span_b, final_t_b, offset_b)
+	if bool(final_a.get("valid", false)) and bool(final_b.get("valid", false)):
+		var final_derivative_a := Vector2(final_a["derivative"].x, final_a["derivative"].z)
+		var final_derivative_b := Vector2(final_b["derivative"].x, final_b["derivative"].z)
+		var final_product: float = final_derivative_a.length() * final_derivative_b.length()
+		var final_sine: float = absf(final_derivative_a.cross(final_derivative_b)) / final_product \
+				if final_product > INPUT_EPSILON else 0.0
+		var required_tolerance: float = root_tolerance
+		if final_sine <= DEFAULT_CURVE_CURVE_TANGENT_PARALLEL_SINE:
+			required_tolerance = minf(
+				root_tolerance, DEFAULT_CURVE_CURVE_TANGENT_CONTACT_TOLERANCE_M)
+		if final_residual <= required_tolerance:
+			return _curve_pair_refinement_result(
+				final_t_a, final_t_b, final_position_a, final_position_b, final_residual)
+	return {
+		"valid": false,
+		"reason": "closest_pair_residual_exceeded_root_tolerance",
+		"horizontal_residual_m": final_residual,
+	}
+
+
+static func _minimize_bounded_offset_curve_pair(
+		curve_a: Curve3D,
+		span_a: int,
+		offset_a: float,
+		curve_b: Curve3D,
+		span_b: int,
+		offset_b: float,
+		t_a_min: float,
+		t_a_max: float,
+		t_b_min: float,
+		t_b_max: float) -> Dictionary:
+	const OUTER_COARSE_COUNT: int = 24
+	var best_t_a: float = t_a_min
+	var best_t_b: float = t_b_min
+	var best_residual: float = INF
+	for sample_index in range(OUTER_COARSE_COUNT + 1):
+		var candidate_t_a: float = lerpf(
+			t_a_min, t_a_max, float(sample_index) / float(OUTER_COARSE_COUNT))
+		var candidate_a: Dictionary = OffsetGeometry.evaluate(
+			curve_a, span_a, candidate_t_a, offset_a)
+		if not bool(candidate_a.get("valid", false)):
+			continue
+		var closest_b: Dictionary = _closest_parameter_to_offset_point(
+			curve_b, span_b, offset_b, _to_xz(candidate_a["position"]),
+			t_b_min, t_b_max, 16, 24)
+		if not bool(closest_b.get("valid", false)):
+			continue
+		var residual: float = float(closest_b["separation_m"])
+		if residual < best_residual:
+			best_residual = residual
+			best_t_a = candidate_t_a
+			best_t_b = float(closest_b["t"])
+	if best_residual == INF:
+		return {"valid": false, "reason": "no_valid_bounded_curve_pair_samples"}
+
+	var outer_step: float = (t_a_max - t_a_min) / float(OUTER_COARSE_COUNT)
+	var low: float = maxf(t_a_min, best_t_a - outer_step)
+	var high: float = minf(t_a_max, best_t_a + outer_step)
+	const GOLDEN_RATIO: float = 0.6180339887498948
+	var left_probe: float = high - (high - low) * GOLDEN_RATIO
+	var right_probe: float = low + (high - low) * GOLDEN_RATIO
+	var left_result: Dictionary = _closest_pair_for_fixed_a_parameter(
+		curve_a, span_a, offset_a, curve_b, span_b, offset_b,
+		left_probe, t_b_min, t_b_max)
+	var right_result: Dictionary = _closest_pair_for_fixed_a_parameter(
+		curve_a, span_a, offset_a, curve_b, span_b, offset_b,
+		right_probe, t_b_min, t_b_max)
+	if not bool(left_result.get("valid", false)) or not bool(right_result.get("valid", false)):
+		return {"valid": false, "reason": "invalid_bounded_curve_pair_minimization_sample"}
+	for _iteration in range(48):
+		if float(left_result["horizontal_residual_m"]) <= float(right_result["horizontal_residual_m"]):
+			high = right_probe
+			right_probe = left_probe
+			right_result = left_result
+			left_probe = high - (high - low) * GOLDEN_RATIO
+			left_result = _closest_pair_for_fixed_a_parameter(
+				curve_a, span_a, offset_a, curve_b, span_b, offset_b,
+				left_probe, t_b_min, t_b_max)
+		else:
+			low = left_probe
+			left_probe = right_probe
+			left_result = right_result
+			right_probe = low + (high - low) * GOLDEN_RATIO
+			right_result = _closest_pair_for_fixed_a_parameter(
+				curve_a, span_a, offset_a, curve_b, span_b, offset_b,
+				right_probe, t_b_min, t_b_max)
+		if not bool(left_result.get("valid", false)) or not bool(right_result.get("valid", false)):
+			return {"valid": false, "reason": "invalid_bounded_curve_pair_minimization_sample"}
+
+	var final_t_a: float = (low + high) * 0.5
+	var final_result: Dictionary = _closest_pair_for_fixed_a_parameter(
+		curve_a, span_a, offset_a, curve_b, span_b, offset_b,
+		final_t_a, t_b_min, t_b_max)
+	if not bool(final_result.get("valid", false)):
+		return final_result
+	if float(best_residual) < float(final_result["horizontal_residual_m"]):
+		var best_a: Dictionary = OffsetGeometry.evaluate(curve_a, span_a, best_t_a, offset_a)
+		var best_b: Dictionary = OffsetGeometry.evaluate(curve_b, span_b, best_t_b, offset_b)
+		if bool(best_a.get("valid", false)) and bool(best_b.get("valid", false)):
+			return {
+				"valid": true,
+				"t_a": best_t_a,
+				"t_b": best_t_b,
+				"position_a": best_a["position"],
+				"position_b": best_b["position"],
+				"horizontal_residual_m": best_residual,
+			}
+	return final_result
+
+
+static func _closest_pair_for_fixed_a_parameter(
+		curve_a: Curve3D,
+		span_a: int,
+		offset_a: float,
+		curve_b: Curve3D,
+		span_b: int,
+		offset_b: float,
+		t_a: float,
+		t_b_min: float,
+		t_b_max: float) -> Dictionary:
+	var evaluated_a: Dictionary = OffsetGeometry.evaluate(curve_a, span_a, t_a, offset_a)
+	if not bool(evaluated_a.get("valid", false)):
+		return {"valid": false, "reason": "invalid_curve_a_minimization_sample"}
+	var closest_b: Dictionary = _closest_parameter_to_offset_point(
+		curve_b, span_b, offset_b, _to_xz(evaluated_a["position"]),
+		t_b_min, t_b_max, 24, 32)
+	if not bool(closest_b.get("valid", false)):
+		return closest_b
+	var evaluated_b: Dictionary = OffsetGeometry.evaluate(
+		curve_b, span_b, float(closest_b["t"]), offset_b)
+	if not bool(evaluated_b.get("valid", false)):
+		return {"valid": false, "reason": "invalid_curve_b_minimization_sample"}
+	var position_a: Vector3 = evaluated_a["position"]
+	var position_b: Vector3 = evaluated_b["position"]
+	return {
+		"valid": true,
+		"t_a": t_a,
+		"t_b": float(closest_b["t"]),
+		"position_a": position_a,
+		"position_b": position_b,
+		"horizontal_residual_m": _to_xz(position_a).distance_to(_to_xz(position_b)),
+	}
+
+
+static func _curve_pair_refinement_result(
+		t_a: float,
+		t_b: float,
+		position_a: Vector3,
+		position_b: Vector3,
+		residual: float) -> Dictionary:
+	return {
+		"valid": true,
+		"t_a": t_a,
+		"t_b": t_b,
+		"position_a": position_a,
+		"position_b": position_b,
+		"horizontal_residual_m": residual,
+	}
+
+
+static func _append_unique_curve_curve_intersection(
+		intersections: Array[Dictionary],
+		candidate: Dictionary,
+		position_tolerance: float,
+		parameter_tolerance: float,
+		tangent_parameter_tolerance_a: float,
+		tangent_parameter_tolerance_b: float) -> bool:
+	for existing_index in range(intersections.size()):
+		var existing: Dictionary = intersections[existing_index]
+		var both_from_non_crossing_chords: bool = \
+				not bool(existing.get("chord_crossing_seed", false)) \
+				and not bool(candidate.get("chord_crossing_seed", false))
+		if both_from_non_crossing_chords:
+			# A flat even-multiplicity contact may be seeded by several adjacent
+			# non-crossing chord pairs. Due to float32 Curve3D storage, their refined
+			# tangent-sine values can straddle the strict classification threshold.
+			# Use the preserved chord evidence for deduplication, not the derived
+			# tangent classification. Crossing-chord seeds remain protected so two
+			# genuinely close transverse roots cannot be merged here.
+			var tangent_parameters_match: bool = \
+					absf(float(existing["t_a"]) - float(candidate["t_a"])) <= tangent_parameter_tolerance_a \
+					and absf(float(existing["t_b"]) - float(candidate["t_b"])) <= tangent_parameter_tolerance_b
+			if tangent_parameters_match:
+				var existing_is_tangent: bool = bool(existing.get("is_tangent_contact", false))
+				var candidate_is_tangent: bool = bool(candidate.get("is_tangent_contact", false))
+				var prefer_candidate: bool = candidate_is_tangent and not existing_is_tangent
+				if not prefer_candidate and candidate_is_tangent == existing_is_tangent:
+					prefer_candidate = float(candidate["horizontal_residual_m"]) < float(existing["horizontal_residual_m"])
+				if prefer_candidate:
+					intersections[existing_index] = candidate
+				return true
+		var existing_point: Vector2 = existing["point_xz"]
+		var candidate_point: Vector2 = candidate["point_xz"]
+		if existing_point.distance_to(candidate_point) <= position_tolerance \
+				and absf(float(existing["t_a"]) - float(candidate["t_a"])) <= parameter_tolerance \
+				and absf(float(existing["t_b"]) - float(candidate["t_b"])) <= parameter_tolerance:
+			return false
+	intersections.append(candidate)
+	return false
+
+
+static func _sort_curve_curve_intersections(intersections: Array[Dictionary]) -> void:
+	for index in range(1, intersections.size()):
+		var current: Dictionary = intersections[index]
+		var cursor: int = index - 1
+		while cursor >= 0 and float(intersections[cursor]["t_a"]) > float(current["t_a"]):
+			intersections[cursor + 1] = intersections[cursor]
+			cursor -= 1
+		intersections[cursor + 1] = current
 
 
 static func _is_near_tangent_contact_sample(

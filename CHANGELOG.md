@@ -1,4 +1,22 @@
-- Fixed Step 5B tangential-contact detection: coalesce microscopic double-root splitting from Curve3D/Vector3 precision using a dedicated 0.1-micrometre contact tolerance, while preserving 0.5 mm near-miss rejection and genuine close-root pairs. Added off-sample and sampled tangency regressions.
+# Changelog
+
+Append-only log of every phase commit. **Newest entries at the top.**
+
+## 2026-12-12 — Junction Geometry Rebuild — Step 5C (Bounded offset-curve/offset-curve intersections)
+**Commit:** pending user verification
+**Files:** `scripts/core/bounded_geometry_intersections.gd`, `scripts/tests/bounded_offset_curve_curve_intersections_test.gd`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `CONTEXT.md`
+**Why:** Add the lane-to-lane mathematical intersection primitive before enumerating incoming/outgoing lane pairs or constructing junction boundaries.
+**What:**
+- Added bounded XZ intersection queries between two mathematical offset Bezier functions, one cubic source span per side, using `OffsetCurveGeometry` as the authoritative position/derivative evaluator.
+- Added uniform bounded sampling, chord bounding-box/closest-pair candidate seeding, damped two-parameter Newton refinement for transverse crossings, and nested bounded closest-distance refinement for tangent/nearly-parallel contacts.
+- Retained multiple isolated intersections, ordered by curve A parameter and de-duplicated using both geometric position and both source parameters. Records preserve both 3D positions, span indices, Bezier parameters, lateral offsets, residual, junction-centre distance, and vertical-separation diagnostics.
+- Added separate coincident/overlapping projected-interval classification with source interval and vertical-separation range; no arbitrary discrete roots or fabricated closest-pair fallback are emitted for coincident/parallel geometry.
+- Enforced parameter-domain and search-radius bounds. Closest-pair fallbacks and virtual-path span aggregation remain later work.
+- Added tests for straight and offset crossings, multiple roots, tangent contact, two close genuine roots, near misses, parallel offsets, coincident full/partial intervals, grade separation, parameter/radius bounds, elevation diagnostics, and invalid inputs.
+- Corrected curve/curve candidate handling after the first Godot run: finite chord crossings are retained as shallow-angle root seeds, and candidate windows are narrowed to 0.25 sample-step padding so distinct nearby intersections are not collapsed by one closest-pair minimization. Tangencies without chord crossings still use the bounded minimizer; diagnostics and regression assertions distinguish the two paths.
+**Tested:** Source review, independent numerical spot-checks, and patch-application verification only. Godot 4.7.2 runtime tests are pending user verification. No live road-building or rendering integration is included; no in-editor geometry check is required for this standalone utility.
+
+
 ## 2026-12-12 — Junction Geometry Rebuild — Step 5B (Bounded offset-curve/tangent intersections)
 **Commit:** pending user verification
 **Files:** `scripts/core/bounded_geometry_intersections.gd`, `scripts/tests/bounded_offset_curve_intersections_test.gd`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `CONTEXT.md`
@@ -10,6 +28,7 @@
 - Enforces source parameter limits, finite tangent station limits, junction search radius, residual tolerance, and duplicate-root tolerance. Collinear/coincident intervals are distinguished from isolated intersections and checked against finite tangent/search bounds.
 - Added standalone tests for straight/curved offsets, multiple intersections, close roots, tangency without sign change, near misses both between and exactly on coarse samples, finite bounds, endpoint hits, elevation, parallel non-intersection, coincident overlap/disjointness, and invalid inputs.
 - Tightened root acceptance so the 1 mm residual tolerance only validates a refined result; it cannot promote a sub-millimetre near miss at a sampled stationary point or curve endpoint into an intersection.
+- Fixed Step 5B tangential-contact detection: coalesce microscopic double-root splitting from Curve3D/Vector3 precision using a dedicated 0.1-micrometre contact tolerance, while preserving 0.5 mm near-miss rejection and genuine close-root pairs. Added off-sample and sampled tangency regressions.
 **Tested:** Patch application and independent numerical spot-checks only; Godot runtime tests and in-editor checks are pending user verification. No live road-building or rendering integration is included, so no in-editor geometry test is required.
 
 ## 2026-12-12 — Junction Geometry Rebuild — Step 5A (Bounded tangent intersections)
@@ -46,10 +65,6 @@
 - Kept collinear/parallel near misses, physical footprint overlap, and existing-junction entry out of this substep for separate verification gates.
 **Tested:** Patch application and source-level numerical checks only; Godot headless and in-editor tests are pending user verification.
 **Follow-ups:** Step 4B2 physical footprint overlap, then Step 4B3 existing-junction entry and nearby-junction separation.
-
-# Changelog
-
-Append-only log of every phase commit. **Newest entries at the top.**
 
 ## 2026-10-22 — Phase 6 — Elevation (Bridges and Slopes)
 **Commit:** `<sha>` — `Phase 6 — Elevation (Bridges and Slopes)`
@@ -156,3 +171,15 @@ Append-only log of every phase commit. **Newest entries at the top.**
 ---
 
 <!-- No phases committed yet. First entry appears below once Phase 1/4 passes the in-game test protocol. -->
+
+- Step 5C tangent-contact deduplication: merge duplicate non-crossing tangent candidates discovered from adjacent sample cells, retain the lowest-residual contact, and preserve strict deduplication for transverse roots.
+
+
+- Step 5C classification follow-up: separate the strict tangency label threshold (0.0001 tangent sine) from the broader near-parallel numerical refinement threshold (0.01). Shallow true crossings continue to use robust near-parallel refinement but are not labelled tangencies. Expose the applied classification threshold in result diagnostics and test it.
+
+
+## Step 5C tangent deduplication correction
+
+- Preserve `chord_crossing_seed` on each accepted intersection. Flat tangencies can produce several non-crossing chord-pair candidates whose refined tangent-sine values straddle the strict classification threshold; deduplicate this family by half-sample-cell parameter proximity regardless of the final tangent label. Prefer a correctly classified tangent representative, then the lowest residual.
+- Keep chord-crossing candidates on the strict position/parameter duplicate path so distinct genuine transverse roots remain separate.
+- Extend regressions to verify seed provenance on tangent and close-crossing outputs.

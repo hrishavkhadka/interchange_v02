@@ -65,7 +65,7 @@ Levels are saved as JSON in `user://levels/`:
 
 ## 7. Current Implementation State
 
-- **Junction Geometry Rebuild (incremental, calculation-only foundation):** Steps 1–3 and Step 4A–4B3 have been runtime-tested and verified by the user. Step 5A (bounded tangent/tangent intersections and finite closest-pair solver) has also passed user runtime tests. Step 5B (bounded mathematical offset-curve/tangent intersections) is prepared and awaiting user runtime verification. These calculation classes are not connected to live road placement, snapping, or rendering. See `docs/junction_geometry_rebuild_plan.md` for the implementation sequence and current verification state.
+- **Junction Geometry Rebuild (incremental, calculation-only foundation):** Steps 1–3, Step 4A–4B3, and Steps 5A–5B have passed user runtime tests on Godot 4.7.2. Step 5C (bounded mathematical offset-curve/offset-curve intersections) is prepared; the first Godot run exposed tangent and close-root clustering issues, and the corrective patch is pending user runtime verification. These calculation classes are not connected to live road placement, snapping, or rendering. See `docs/junction_geometry_rebuild_plan.md` for the implementation sequence and current verification state.
 
 - **Working**:
   - Road drawing (straight), snapping, T-junctions on straight segments, junction meshes.
@@ -142,3 +142,26 @@ Default cadence is per-phase. Exception: if a phase uncovers a fact that would m
 
 - Godot's `Vector3`/`Curve3D` coordinate precision can represent an ideal double root as a microscopic two-root crossing. A dedicated `tangent_contact_tolerance_m` (default 1e-7 m) coalesces that double root into one stationary contact. Adjacent sign-change brackets are suppressed for the same contact, including when the stationary point lands exactly on a coarse sample. Genuine close roots with a larger stationary excursion remain independently refined; 0.5 mm near-misses remain rejected.
 - Added regression coverage for both off-sample and sampled tangent contacts.
+
+
+## Step 5C — bounded offset-curve/offset-curve intersections
+
+- Added `BoundedGeometryIntersections.intersect_bounded_offset_curves(...)` for one cubic offset span against another, using the Step 1 `OffsetCurveGeometry` evaluator.
+- Uses bounded uniform sampling and chord broad-phase candidates, damped two-parameter Newton refinement for transverse crossings, and nested bounded closest-distance minimization for tangent/nearly-parallel contacts.
+- Returns distinct roots with both Bezier parameters and 3D positions; coincident projected intervals receive a separate classification and retain vertical-separation range. Parameter bounds and maximum search radius are enforced.
+- Closest-pair fallback queries and aggregation over all `VirtualRoadPath` spans remain Step 5D/later work. This is still standalone calculation code; no live road/junction integration or in-editor check is part of Step 5C.
+- Runtime verification on Godot 4.7.2 is pending user testing. See `docs/junction_geometry_rebuild_plan.md` and `docs/architecture.md`.
+
+- Step 5C follow-up: tangent-contact results are explicitly classified. Duplicate tangent candidates from adjacent chord cells are consolidated using half-cell parameter tolerances; transverse roots retain strict duplicate rules so close genuine crossings are preserved.
+
+
+## Step 5C tangent classification refinement
+
+- Separated the tangency classification threshold from the near-parallel refinement threshold. Refinement still treats tangent sine <= 0.01 as numerically near-parallel, but a result is labelled a tangency only when there was no chord crossing and tangent sine <= 0.0001. This prevents shallow genuine crossings (the close-root regression has tangent sine around 0.0025) from being misclassified.
+- Each intersection and the overall result now report the classification threshold for diagnostics.
+- Added a regression assertion that both close genuine roots remain above the classification threshold.
+
+
+## Step 5C tangent deduplication correction
+
+The strict tangent-sine label threshold is not reliable as the sole deduplication key on a float32 flat double root: adjacent non-crossing chord seeds can refine to slightly different tangents, with some candidates falling just above the label threshold. Every isolated result now retains `chord_crossing_seed`. Deduplication merges nearby results only when both came from non-crossing chord pairs and their parameters are within half a source sample cell. If one representative is explicitly classified as tangent, retain it; otherwise retain the lower-residual representative. Chord-crossing roots remain protected by strict duplicate tolerances.

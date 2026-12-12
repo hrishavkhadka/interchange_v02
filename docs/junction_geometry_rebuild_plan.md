@@ -1,7 +1,7 @@
 # Junction Geometry Rebuild — Planning and Implementation Specification
 
-**Status:** Steps 1–3, Step 4A–4B3, and Step 5A are user-verified. Step 5B (bounded offset-curve/tangent intersections) is implemented in isolation and awaiting user runtime verification.
-**Source snapshot used for this implementation sequence:** uploaded project snapshot `c4b1f674a66a06d415170d35e55769a2ec7b3211`, incrementally reconstructed through the user's verified Step 5A state.
+**Status:** Steps 1–3, Step 4A–4B3, and Steps 5A–5B are user-verified on Godot 4.7.2. Step 5C (bounded offset-curve/offset-curve intersections) is prepared as a standalone calculation utility and is awaiting user runtime verification.
+**Source snapshot used for this implementation sequence:** uploaded project snapshot `c4b1f674a66a06d415170d35e55769a2ec7b3211`, incrementally reconstructed through the user's verified Step 5B tangent-contact-fix state.
 **Important:** The plan describes the overall target architecture. Steps marked as prepared are not yet accepted until their user-side tests pass; calculation-only steps are not connected to live road building until explicitly stated.
 
 ## 1. Objective
@@ -358,9 +358,15 @@ Build and validate the solvers independently before enumerating lane pairs or co
 - This step is calculation-only. No live lane, road, graph, placement, junction, or rendering code is modified. Godot runtime and editor verification are pending user testing; no in-editor geometry check is required for this standalone solver.
 
 #### Step 5C — Bounded offset-curve/offset-curve intersections
-- Use coarse bounded interval subdivision to generate parameter-pair candidates, then refine against both true offset evaluators.
-- Retain multiple intersections and de-duplicate by geometric point and source parameters.
-- Reject degenerate tangents, offset cusps, excessive residuals, and candidates outside the junction search bounds.
+- [Implementation prepared] `intersect_bounded_offset_curves(...)` intersects two mathematical offset functions, each from one source cubic Bezier span. It evaluates positions and derivatives through `OffsetCurveGeometry`; rendered/sample lane polylines are not used as calculation geometry.
+- [Implementation prepared] Generate bounded parameter-pair candidates using uniform samples, expanded chord bounds, and finite chord closest-pair tests. Keep each candidate's parameter window local to its chord interval (0.25 sample-step padding by default), so nearby roots do not enter one unimodal minimization window. Tag finite chord crossings as root seeds even at shallow angles; use the bounded nested closest-distance minimizer for non-crossing tangent candidates.
+- [Implementation prepared] Return all distinct isolated intersections, ordered by curve A parameter, preserving both source span indices, parameters, lateral offsets, independently evaluated 3D positions, horizontal residual, search-centre distance, and vertical-separation/elevation diagnostics.
+- [Implementation prepared] De-duplicate only when both geometric position and both source parameters match within tolerance, so separate parameterized intersections at the same geometric location are not silently collapsed.
+- [Implementation prepared] Detect shared/coincident projected intervals separately and return an explicit interval classification instead of arbitrary discrete roots. Retain minimum/maximum vertical separation so coincident XZ paths at different heights remain grade-separated or mixed-elevation diagnostics rather than at-grade intersections.
+- [Implementation prepared] Enforce caller parameter bounds and maximum junction search radius. Distinguish true isolated intersections, coincident intervals, rejected candidates, and no-intersection results. The solver does not return closest-pair fallbacks; those are Step 5D.
+- [Implementation prepared] Add tests for straight crossings, offset sign convention, three intersections on an S-shaped span, a tangential contact, two close distinct roots, sub-millimetre near-miss rejection, parallel offsets, full/partial coincident intervals, grade-separated coincidence, parameter and search-radius rejection, vertical diagnostics, and invalid input.
+- The first implementation uses bounded uniform sampling (96 samples by default, configurable up to 256) to seed interval-pair candidates. It is deliberately one source cubic span per side per call. Virtual-path span enumeration and result aggregation remain separate work; highly curved/custom spans may require a higher sample count until an adaptive broad-phase is justified by tests.
+- This step is calculation-only. No road, lane, graph, placement, junction, or rendering code is modified. Godot runtime verification is pending user testing; no in-editor geometry check is required for this standalone solver.
 
 #### Step 5D — Unified bounded closest-pair solver
 - Add closest-pair queries for curve/curve and curve/tangent paths, including parallel and non-intersecting cases.
