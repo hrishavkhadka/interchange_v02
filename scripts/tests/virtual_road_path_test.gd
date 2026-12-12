@@ -319,9 +319,10 @@ func _expect(condition: bool, description: String) -> void:
 
 
 func _cleanup_test_objects() -> void:
-	# The test graph is cyclic: nodes reference segments and segments reference
-	# their endpoint nodes. Break node-side references before freeing the Node3D
-	# fixtures, then release the resources they owned.
+	# The test graph is cyclic: RoadNode references RoadSegment, and segments
+	# reference their endpoint nodes. Break both directions first. RoadSegment
+	# is a Node3D and is freed explicitly; RoadNode is RefCounted, so clearing
+	# the tracking array releases it through normal reference counting.
 	for node in _test_nodes:
 		if is_instance_valid(node):
 			node.segment_ends.clear()
@@ -333,9 +334,6 @@ func _cleanup_test_objects() -> void:
 		segment.curve = null
 		segment.road_type = null
 		segment.free()
-	for node in _test_nodes:
-		if is_instance_valid(node):
-			node.free()
 	_test_segments.clear()
 	_test_nodes.clear()
 	_test_curves.clear()

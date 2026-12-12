@@ -402,6 +402,8 @@ func _cleanup_test_objects() -> void:
 	for node in _nodes:
 		if is_instance_valid(node):
 			node.segment_ends.clear()
+	# RoadSegment extends Node3D, so it must be freed explicitly. RoadNode
+	# extends RefCounted and must only have its references released.
 	for segment in _segments:
 		if is_instance_valid(segment):
 			segment.curve = null
@@ -409,9 +411,6 @@ func _cleanup_test_objects() -> void:
 			segment.start_node = null
 			segment.end_node = null
 			segment.free()
-	for node in _nodes:
-		if is_instance_valid(node):
-			node.free()
 	_segments.clear()
 	_nodes.clear()
 	_road_types.clear()
