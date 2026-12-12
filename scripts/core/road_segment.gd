@@ -78,32 +78,48 @@ func _ensure_spatial_cache() -> void:
 		max_z = maxf(max_z, point.z)
 	_spatial_cache_bounds_xz = Rect2(Vector2(min_x, min_z), Vector2(max_x - min_x, max_z - min_z))
 
-	var length: float = curve.get_baked_length()
+	_spatial_cache_footprint_xz = build_footprint_xz(
+		curve, current_width, 2.0)
+
+
+## Builds the same top-down road footprint used by the spatial cache.
+## This is shared with read-only geometric interaction detection so candidate
+## and existing roads use identical width and cross-section conventions.
+static func build_footprint_xz(
+		source_curve: Curve3D,
+		road_width: float,
+		sample_spacing_m: float = 2.0) -> PackedVector2Array:
+	var polygon := PackedVector2Array()
+	if source_curve == null or source_curve.point_count < 2 or road_width <= 0.0:
+		return polygon
+	var length: float = source_curve.get_baked_length()
 	if length < 0.1:
-		return
-	var half_width: float = road_type.total_width() * 0.5
-	var steps: int = maxi(2, int(ceil(length / 2.0)))
+		return polygon
+	var half_width: float = road_width * 0.5
+	var spacing: float = maxf(0.1, sample_spacing_m)
+	var steps: int = maxi(2, int(ceil(length / spacing)))
 	var left: Array[Vector2] = []
 	var right: Array[Vector2] = []
 	for i in range(steps + 1):
 		var distance: float = length * float(i) / float(steps)
-		var before: Vector3 = curve.sample_baked(maxf(0.0, distance - 0.25))
-		var after: Vector3 = curve.sample_baked(minf(length, distance + 0.25))
+		var before: Vector3 = source_curve.sample_baked(maxf(0.0, distance - 0.25))
+		var after: Vector3 = source_curve.sample_baked(minf(length, distance + 0.25))
 		var tangent := Vector2(after.x - before.x, after.z - before.z)
 		if tangent.length_squared() < 0.000001:
 			continue
 		tangent = tangent.normalized()
 		var normal := Vector2(-tangent.y, tangent.x)
-		var center_point: Vector3 = curve.sample_baked(distance)
+		var center_point: Vector3 = source_curve.sample_baked(distance)
 		var center := Vector2(center_point.x, center_point.z)
 		left.append(center + normal * half_width)
 		right.append(center - normal * half_width)
 	if left.size() < 2 or right.size() < 2:
-		return
+		return polygon
 	for point in left:
-		_spatial_cache_footprint_xz.append(point)
+		polygon.append(point)
 	for i in range(right.size() - 1, -1, -1):
-		_spatial_cache_footprint_xz.append(right[i])
+		polygon.append(right[i])
+	return polygon
 
 
 func length() -> float:

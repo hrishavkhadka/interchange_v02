@@ -1,3 +1,15 @@
+## 2026-12-11 — Junction Geometry Rebuild — Step 4B2 (Physical footprint overlap)
+**Commit:** pending user verification
+**Files:** `scripts/core/road_segment.gd`, `scripts/core/road_geometric_interaction_detector.gd`, `scripts/tests/road_footprint_overlap_test.gd`, `docs/junction_geometry_rebuild_plan.md`
+**Why:** Centreline crossings alone miss same-level interactions between parallel or laterally offset roads whose physical road surfaces overlap.
+**What:**
+- Extracted `RoadSegment.build_footprint_xz()` so cached existing-road footprints and proposed-road candidate footprints share the same cross-section and sampling convention.
+- Added read-only polygon intersection detection with broad-phase bounds, connected overlap regions, area reporting, and configurable minimum area/effective-thickness filters to ignore boundary-contact slivers (0.25 m² and 0.05 m defaults).
+- Added interior overlap elevation sampling by projecting XZ points to each road's baked centreline; classified same-level, grade-separated, and mixed-elevation overlap regions using the existing 5.0 m clearance policy.
+- Added diagnostics for rejected segments, duplicate inputs, ignored slivers, unclassified regions, overlap area, vertical-separation statistics, and approach stations.
+**Tested:** Source-level review and patch-application check only; Godot runtime tests are pending user verification.
+**Follow-ups:** Verify parallel offset overlaps, perpendicular overlaps, grade-separated and mixed-elevation footprints, sliver filtering, then Step 4B3 existing-junction entry and nearby-junction separation.
+
 ## 2026-12-11 — Junction Geometry Rebuild — Step 4B1 (Centreline interaction candidates)
 **Commit:** pending user verification
 **Files:** `scripts/core/junction_interaction_detector.gd`, `scripts/core/road_geometric_interaction_detector.gd`, `scripts/tests/junction_interaction_detector_test.gd`, `scripts/tests/road_geometric_interaction_detector_test.gd`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`

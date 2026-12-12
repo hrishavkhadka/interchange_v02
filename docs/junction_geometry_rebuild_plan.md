@@ -309,9 +309,13 @@ Implement this in independent read-only gates:
 - This gate is read-only and does not split roads, create graph nodes, promote junctions, or alter placement decisions.
 
 **Step 4B2 — Physical road-footprint overlap**
-- Detect polygonal footprint overlap beyond centreline crossings, retain overlap area/regions, and evaluate elevation at points inside the overlap.
-- Ignore boundary-touching numerical slivers and distinguish real overlap from close parallel near misses.
-- Return overlap candidates without deciding placement approval or mutating topology.
+- [Implementation prepared] Detect polygonal footprint overlap beyond centreline crossings, retain overlap area/regions, and evaluate elevation at points inside each overlap region.
+- Reuse one `RoadSegment.build_footprint_xz()` implementation for the existing-segment spatial cache and proposed-road candidate footprint, so both sides use the same half-width, horizontal cross-section convention, and 2.0 m sampling.
+- Use `Geometry2D.intersect_polygons()` after a polygon-bounds broad phase. Each returned connected overlap region is retained independently.
+- Ignore regions smaller than the provisional `0.25 m^2` minimum area or `0.05 m` area/perimeter effective-thickness threshold. The second threshold is specifically to reject extremely long, shallow boundary slivers that could pass an area-only test. Boundary-only contact and close parallel near misses must not become candidates.
+- Evaluate road height at interior overlap samples by projecting each XZ sample onto a baked centreline height polyline (default 0.5 m spacing). Apply the same 5.0 m vertical-clearance threshold as Step 4B1: samples below the threshold are same-level; samples at/above it are grade-separated. A region containing both classes is reported as `mixed_elevation_footprint_overlap` and remains a candidate because part of its area is same-level.
+- Return overlap polygons, area, representative point, approximate approach stations, min/max/average vertical separation, sample counts, and existing-segment identity. This gate is diagnostic only: it does not decide placement approval, merge candidate events, or mutate topology.
+- The current footprint polygon follows the project's existing sampled spatial footprint. Self-crossing road footprints and robust union of adjacent overlap cells remain follow-ups for explicit testing before integration.
 
 **Step 4B3 — Existing-junction entry and nearby-junction separation**
 - Identify proposed endpoints/road portions entering an existing junction attachment footprint and return the exact target junction node identity.

@@ -1,10 +1,11 @@
 class_name RoadGeometricInteractionDetector
 extends RefCounted
 
-## Read-only geometric candidate detection for a proposed road centreline.
-## Step 4B1 only: detects projected Curve3D centreline intersections and checks
-## vertical separation at the refined intersection. Physical road-footprint
-## overlaps and existing-junction footprint entry are implemented separately.
+## Read-only geometric candidate detection for a proposed road.
+## Step 4B1 detects projected centreline crossings. Step 4B2 detects physical
+## road-footprint overlap, including parallel/offset roads, and classifies the
+## vertical relationship within each overlap region. Existing-junction entry
+## is implemented separately in Step 4B3.
 
 const DEFAULT_SAMPLE_STEP_M: float = 0.75
 const MIN_SAMPLE_STEP_M: float = 0.1
@@ -16,6 +17,11 @@ const DEDUPLICATION_TOLERANCE_M: float = 0.15
 const DEFAULT_GRADE_SEPARATION_CLEARANCE_M: float = 5.0
 const NEWTON_MAX_ITERATIONS: int = 16
 const NEWTON_MAX_DISTANCE_STEP_M: float = 2.0
+const DEFAULT_MIN_FOOTPRINT_OVERLAP_AREA_M2: float = 0.25
+const DEFAULT_MIN_FOOTPRINT_OVERLAP_DEPTH_M: float = 0.05
+const DEFAULT_FOOTPRINT_SAMPLE_SPACING_M: float = 2.0
+const DEFAULT_FOOTPRINT_HEIGHT_SAMPLE_STEP_M: float = 0.5
+const MAX_HEIGHT_SAMPLES_PER_OVERLAP_REGION: int = 512
 
 
 ## Returns all projected centreline crossings between `candidate_curve` and the
@@ -117,6 +123,427 @@ static func detect_centerline_interactions(
 		"grade_separation_clearance_m": grade_clearance,
 		"read_only": true,
 	}
+
+
+## Detects top-down physical road-surface overlap between a proposed road and
+## existing segments. Unlike centreline crossing detection, this also finds
+## same-level parallel/offset approaches whose centre lines never intersect.
+## The result is diagnostic only: it does not approve placement or change the graph.
+##
+## Options:
+## - minimum_overlap_area_m2: ignore smaller polygon intersections as boundary
+##   slivers (default: 0.25 m^2).
+## - minimum_overlap_depth_m: ignore long, very thin boundary slivers using the
+##   polygon's area/perimeter effective thickness (default: 0.05 m).
+## - grade_separation_clearance_m: same threshold as Step 4B1 (default: 5.0 m).
+## - height_sample_step_m: baked centreline spacing for height projection.
+## - max_height_samples_per_region: caps elevation samples for large overlap regions.
+static func detect_footprint_overlaps(
+		candidate_curve: Curve3D,
+		candidate_road_type: RoadType,
+		existing_segments: Array,
+		options: Dictionary = {}) -> Dictionary:
+	if candidate_curve == null or candidate_curve.point_count < 2:
+		return _invalid_result("candidate_curve_is_invalid")
+	if candidate_road_type == null or candidate_road_type.total_width() <= 0.0:
+		return _invalid_result("candidate_road_type_is_invalid")
+	var candidate_length: float = candidate_curve.get_baked_length()
+	if candidate_length <= 0.0001:
+		return _invalid_result("candidate_curve_has_no_length")
+
+	var minimum_area: float = maxf(
+		0.0, float(options.get("minimum_overlap_area_m2", DEFAULT_MIN_FOOTPRINT_OVERLAP_AREA_M2)))
+	var minimum_depth: float = maxf(
+		0.0, float(options.get("minimum_overlap_depth_m", DEFAULT_MIN_FOOTPRINT_OVERLAP_DEPTH_M)))
+	var grade_clearance: float = maxf(
+		0.0, float(options.get(
+			"grade_separation_clearance_m", DEFAULT_GRADE_SEPARATION_CLEARANCE_M)))
+	var height_sample_step: float = maxf(
+		0.1, float(options.get("height_sample_step_m", DEFAULT_FOOTPRINT_HEIGHT_SAMPLE_STEP_M)))
+	var max_height_samples: int = clampi(
+		int(options.get("max_height_samples_per_region", MAX_HEIGHT_SAMPLES_PER_OVERLAP_REGION)),
+		1, 4096)
+
+	var candidate_footprint: PackedVector2Array = RoadSegment.build_footprint_xz(
+		candidate_curve,
+		candidate_road_type.total_width(),
+		DEFAULT_FOOTPRINT_SAMPLE_SPACING_M)
+	if candidate_footprint.size() < 3:
+		return _invalid_result("candidate_footprint_is_invalid")
+	var candidate_bounds: Rect2 = _polygon_bounds(candidate_footprint)
+	var candidate_height_polyline: Dictionary = _build_height_polyline(
+		candidate_curve, height_sample_step)
+	if not bool(candidate_height_polyline.get("valid", false)):
+		return _invalid_result("candidate_height_geometry_is_invalid")
+
+	var candidates: Array[Dictionary] = []
+	var segments_checked: int = 0
+	var broad_phase_rejected: int = 0
+	var invalid_segments: int = 0
+	var duplicate_segments: int = 0
+	var overlap_regions_tested: int = 0
+	var ignored_slivers: int = 0
+	var unclassified_regions: int = 0
+	var seen_segments: Dictionary = {}
+
+	for segment_value in existing_segments:
+		if not (segment_value is RoadSegment) or not is_instance_valid(segment_value):
+			invalid_segments += 1
+			continue
+		var existing_segment: RoadSegment = segment_value
+		var instance_id: int = existing_segment.get_instance_id()
+		if seen_segments.has(instance_id):
+			duplicate_segments += 1
+			continue
+		seen_segments[instance_id] = true
+		if existing_segment.curve == null or existing_segment.road_type == null \
+				or existing_segment.curve.point_count < 2:
+			invalid_segments += 1
+			continue
+		var existing_footprint: PackedVector2Array = existing_segment.get_cached_footprint_xz()
+		if existing_footprint.size() < 3:
+			invalid_segments += 1
+			continue
+		var existing_bounds: Rect2 = _polygon_bounds(existing_footprint)
+		if not candidate_bounds.intersects(existing_bounds, true):
+			broad_phase_rejected += 1
+			continue
+
+		segments_checked += 1
+		var overlap_regions: Array = Geometry2D.intersect_polygons(
+			candidate_footprint, existing_footprint)
+		if overlap_regions.is_empty():
+			continue
+		var existing_height_polyline: Dictionary = _build_height_polyline(
+			existing_segment.curve, height_sample_step)
+		if not bool(existing_height_polyline.get("valid", false)):
+			invalid_segments += 1
+			continue
+
+		for region_index in range(overlap_regions.size()):
+			var overlap_polygon: PackedVector2Array = overlap_regions[region_index]
+			overlap_regions_tested += 1
+			if overlap_polygon.size() < 3:
+				ignored_slivers += 1
+				continue
+			var overlap_area: float = _polygon_area(overlap_polygon)
+			var effective_overlap_depth: float = _polygon_effective_thickness(
+				overlap_polygon, overlap_area)
+			if overlap_area < minimum_area or effective_overlap_depth < minimum_depth:
+				ignored_slivers += 1
+				continue
+
+			var sample_points: Array[Vector2] = _sample_overlap_region(
+				overlap_polygon, overlap_area, max_height_samples)
+			if sample_points.is_empty():
+				unclassified_regions += 1
+				continue
+			var elevation: Dictionary = _evaluate_overlap_elevation(
+				sample_points,
+				candidate_height_polyline,
+				existing_height_polyline,
+				grade_clearance)
+			if not bool(elevation.get("valid", false)):
+				unclassified_regions += 1
+				continue
+
+			var valid_sample_count: int = int(elevation["sample_count"])
+			var same_level_count: int = int(elevation["same_level_sample_count"])
+			var grade_separated_count: int = int(elevation["grade_separated_sample_count"])
+			var is_mixed_elevation: bool = same_level_count > 0 and grade_separated_count > 0
+			var is_grade_separated: bool = same_level_count == 0
+			var classification: String = "same_level_footprint_overlap"
+			var reason: String = "physical_road_footprints_overlap_at_compatible_elevation"
+			if is_grade_separated:
+				classification = "grade_separated_footprint_overlap"
+				reason = "footprint_overlap_has_grade_separation_at_all_samples"
+			elif is_mixed_elevation:
+				classification = "mixed_elevation_footprint_overlap"
+				reason = "footprint_overlap_contains_same_level_and_grade_separated_regions"
+
+			var representative_xz: Vector2 = sample_points[0]
+			var candidate_projection: Dictionary = _project_xz_to_height_polyline(
+				representative_xz, candidate_height_polyline)
+			var existing_projection: Dictionary = _project_xz_to_height_polyline(
+				representative_xz, existing_height_polyline)
+			if not bool(candidate_projection.get("valid", false)) \
+					or not bool(existing_projection.get("valid", false)):
+				unclassified_regions += 1
+				continue
+			var candidate_height: float = float(candidate_projection["height"])
+			var existing_height: float = float(existing_projection["height"])
+			var representative_point := Vector3(
+				representative_xz.x,
+				(candidate_height + existing_height) * 0.5,
+				representative_xz.y)
+
+			candidates.append({
+				"kind": "physical_footprint_overlap",
+				"classification": classification,
+				"reason": reason,
+				"is_junction_candidate": same_level_count > 0,
+				"is_grade_separated": is_grade_separated,
+				"is_mixed_elevation": is_mixed_elevation,
+				"point": representative_point,
+				"overlap_polygon_xz": overlap_polygon.duplicate(),
+				"overlap_area_m2": overlap_area,
+				"effective_overlap_depth_m": effective_overlap_depth,
+				"overlap_centroid_xz": _polygon_centroid(overlap_polygon),
+				"candidate_height_m": candidate_height,
+				"existing_height_m": existing_height,
+				"candidate_distance_m": float(candidate_projection["distance_m"]),
+				"existing_distance_m": float(existing_projection["distance_m"]),
+				"minimum_vertical_separation_m": float(elevation["minimum_vertical_separation_m"]),
+				"maximum_vertical_separation_m": float(elevation["maximum_vertical_separation_m"]),
+				"average_vertical_separation_m": float(elevation["average_vertical_separation_m"]),
+				"height_sample_count": valid_sample_count,
+				"same_level_sample_count": same_level_count,
+				"grade_separated_sample_count": grade_separated_count,
+				"invalid_height_sample_count": int(elevation["invalid_sample_count"]),
+				"existing_segment_uid": existing_segment.uid,
+				"existing_segment": existing_segment,
+				"overlap_region_index": region_index,
+			})
+
+	candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return float(a["candidate_distance_m"]) < float(b["candidate_distance_m"])
+	)
+	return {
+		"valid": true,
+		"candidates": candidates,
+		"candidate_count": candidates.size(),
+		"segments_checked": segments_checked,
+		"broad_phase_rejected": broad_phase_rejected,
+		"invalid_segments": invalid_segments,
+		"duplicate_segments": duplicate_segments,
+		"overlap_regions_tested": overlap_regions_tested,
+		"ignored_slivers": ignored_slivers,
+		"unclassified_regions": unclassified_regions,
+		"minimum_overlap_area_m2": minimum_area,
+		"minimum_overlap_depth_m": minimum_depth,
+		"grade_separation_clearance_m": grade_clearance,
+		"height_sample_step_m": height_sample_step,
+		"read_only": true,
+	}
+
+
+static func _build_height_polyline(curve: Curve3D, sample_step_m: float) -> Dictionary:
+	if curve == null or curve.point_count < 2:
+		return {"valid": false, "reason": "curve_is_invalid"}
+	var baked_length: float = curve.get_baked_length()
+	if baked_length <= 0.0001:
+		return {"valid": false, "reason": "curve_has_no_baked_length"}
+	var step: float = maxf(0.1, sample_step_m)
+	var steps: int = maxi(1, int(ceil(baked_length / step)))
+	var points := PackedVector3Array()
+	var distances := PackedFloat32Array()
+	for sample_index in range(steps + 1):
+		var distance: float = baked_length * float(sample_index) / float(steps)
+		points.append(curve.sample_baked(distance))
+		distances.append(distance)
+	return {"valid": points.size() >= 2, "points": points, "distances": distances}
+
+
+static func _project_xz_to_height_polyline(point: Vector2, polyline: Dictionary) -> Dictionary:
+	if not bool(polyline.get("valid", false)):
+		return {"valid": false}
+	var points: PackedVector3Array = polyline["points"]
+	var distances: PackedFloat32Array = polyline["distances"]
+	if points.size() < 2 or distances.size() != points.size():
+		return {"valid": false}
+	var best_distance_squared: float = INF
+	var best_height: float = 0.0
+	var best_station: float = 0.0
+	var found: bool = false
+	for point_index in range(points.size() - 1):
+		var start: Vector3 = points[point_index]
+		var finish: Vector3 = points[point_index + 1]
+		var start_xz := Vector2(start.x, start.z)
+		var finish_xz := Vector2(finish.x, finish.z)
+		var direction: Vector2 = finish_xz - start_xz
+		var length_squared: float = direction.length_squared()
+		if length_squared <= 0.00000001:
+			continue
+		var parameter: float = clampf((point - start_xz).dot(direction) / length_squared, 0.0, 1.0)
+		var projected: Vector2 = start_xz + direction * parameter
+		var distance_squared: float = point.distance_squared_to(projected)
+		if distance_squared >= best_distance_squared:
+			continue
+		best_distance_squared = distance_squared
+		best_height = lerpf(start.y, finish.y, parameter)
+		best_station = lerpf(float(distances[point_index]), float(distances[point_index + 1]), parameter)
+		found = true
+	if not found:
+		return {"valid": false}
+	return {
+		"valid": true,
+		"height": best_height,
+		"distance_m": best_station,
+		"horizontal_distance_m": sqrt(best_distance_squared),
+	}
+
+
+static func _evaluate_overlap_elevation(
+		sample_points: Array[Vector2],
+		candidate_polyline: Dictionary,
+		existing_polyline: Dictionary,
+		grade_clearance_m: float) -> Dictionary:
+	var minimum_separation: float = INF
+	var maximum_separation: float = 0.0
+	var total_separation: float = 0.0
+	var valid_count: int = 0
+	var same_level_count: int = 0
+	var grade_separated_count: int = 0
+	var invalid_count: int = 0
+	for sample_point in sample_points:
+		var candidate_projection: Dictionary = _project_xz_to_height_polyline(
+			sample_point, candidate_polyline)
+		var existing_projection: Dictionary = _project_xz_to_height_polyline(
+			sample_point, existing_polyline)
+		if not bool(candidate_projection.get("valid", false)) \
+				or not bool(existing_projection.get("valid", false)):
+			invalid_count += 1
+			continue
+		var separation: float = absf(
+			float(candidate_projection["height"]) - float(existing_projection["height"]))
+		minimum_separation = minf(minimum_separation, separation)
+		maximum_separation = maxf(maximum_separation, separation)
+		total_separation += separation
+		valid_count += 1
+		if separation < grade_clearance_m:
+			same_level_count += 1
+		else:
+			grade_separated_count += 1
+	if valid_count <= 0:
+		return {"valid": false, "invalid_sample_count": invalid_count}
+	return {
+		"valid": true,
+		"sample_count": valid_count,
+		"same_level_sample_count": same_level_count,
+		"grade_separated_sample_count": grade_separated_count,
+		"invalid_sample_count": invalid_count,
+		"minimum_vertical_separation_m": minimum_separation,
+		"maximum_vertical_separation_m": maximum_separation,
+		"average_vertical_separation_m": total_separation / float(valid_count),
+	}
+
+
+static func _sample_overlap_region(
+		polygon: PackedVector2Array,
+		area_m2: float,
+		maximum_samples: int) -> Array[Vector2]:
+	var samples: Array[Vector2] = []
+	if polygon.size() < 3:
+		return samples
+	var polygon_center: Vector2 = _polygon_centroid(polygon)
+	if Geometry2D.is_point_in_polygon(polygon_center, polygon):
+		_append_unique_sample(samples, polygon_center, maximum_samples)
+
+	var triangles: PackedInt32Array = Geometry2D.triangulate_polygon(polygon)
+	if triangles.size() >= 3:
+		var triangle_count: int = int(triangles.size() / 3)
+		var stride: int = maxi(1, int(ceil(float(triangle_count) / float(maximum_samples))))
+		for triangle_index in range(0, triangle_count, stride):
+			var base: int = triangle_index * 3
+			var index_a: int = int(triangles[base])
+			var index_b: int = int(triangles[base + 1])
+			var index_c: int = int(triangles[base + 2])
+			if index_a < 0 or index_a >= polygon.size() \
+					or index_b < 0 or index_b >= polygon.size() \
+					or index_c < 0 or index_c >= polygon.size():
+				continue
+			var triangle_center: Vector2 = (
+				polygon[index_a] + polygon[index_b] + polygon[index_c]) / 3.0
+			_append_unique_sample(samples, triangle_center, maximum_samples)
+
+	if samples.is_empty():
+		var bounds: Rect2 = _polygon_bounds(polygon)
+		var sample_spacing: float = maxf(0.5, sqrt(area_m2 / float(maximum_samples)))
+		var x: float = bounds.position.x + sample_spacing * 0.5
+		while x < bounds.end.x and samples.size() < maximum_samples:
+			var z: float = bounds.position.y + sample_spacing * 0.5
+			while z < bounds.end.y and samples.size() < maximum_samples:
+				var candidate_point := Vector2(x, z)
+				if Geometry2D.is_point_in_polygon(candidate_point, polygon):
+					_append_unique_sample(samples, candidate_point, maximum_samples)
+				z += sample_spacing
+			x += sample_spacing
+	return samples
+
+
+static func _append_unique_sample(
+		samples: Array[Vector2],
+		point: Vector2,
+		maximum_samples: int) -> void:
+	if samples.size() >= maximum_samples:
+		return
+	for existing_point in samples:
+		if existing_point.distance_squared_to(point) <= 0.0004:
+			return
+	samples.append(point)
+
+
+static func _polygon_bounds(polygon: PackedVector2Array) -> Rect2:
+	if polygon.is_empty():
+		return Rect2()
+	var min_x: float = polygon[0].x
+	var max_x: float = polygon[0].x
+	var min_y: float = polygon[0].y
+	var max_y: float = polygon[0].y
+	for point in polygon:
+		min_x = minf(min_x, point.x)
+		max_x = maxf(max_x, point.x)
+		min_y = minf(min_y, point.y)
+		max_y = maxf(max_y, point.y)
+	return Rect2(Vector2(min_x, min_y), Vector2(max_x - min_x, max_y - min_y))
+
+
+static func _polygon_area(polygon: PackedVector2Array) -> float:
+	if polygon.size() < 3:
+		return 0.0
+	# Translate to the first vertex to avoid large-coordinate cancellation.
+	var origin: Vector2 = polygon[0]
+	var twice_area: float = 0.0
+	for point_index in range(polygon.size()):
+		var next_index: int = (point_index + 1) % polygon.size()
+		var current_relative: Vector2 = polygon[point_index] - origin
+		var next_relative: Vector2 = polygon[next_index] - origin
+		twice_area += _cross2(current_relative, next_relative)
+	return absf(twice_area) * 0.5
+
+
+static func _polygon_effective_thickness(polygon: PackedVector2Array, area_m2: float) -> float:
+	if polygon.size() < 3 or area_m2 <= 0.0:
+		return 0.0
+	var perimeter: float = 0.0
+	for point_index in range(polygon.size()):
+		var next_index: int = (point_index + 1) % polygon.size()
+		perimeter += polygon[point_index].distance_to(polygon[next_index])
+	if perimeter <= 0.000001:
+		return 0.0
+	# This is an effective-thickness heuristic, not a minimum-width measurement.
+	# It rejects extremely long, shallow polygon slivers that can have a sizeable
+	# area despite only a millimetre-scale penetration between road footprints.
+	return (2.0 * area_m2) / perimeter
+
+
+static func _polygon_centroid(polygon: PackedVector2Array) -> Vector2:
+	if polygon.size() < 3:
+		return _polygon_bounds(polygon).get_center()
+	# Use coordinates relative to the first vertex for numerical stability when
+	# the interchange is built far from the world origin.
+	var origin: Vector2 = polygon[0]
+	var cross_sum: float = 0.0
+	var weighted_center := Vector2.ZERO
+	for point_index in range(polygon.size()):
+		var current: Vector2 = polygon[point_index] - origin
+		var next: Vector2 = polygon[(point_index + 1) % polygon.size()] - origin
+		var cross_value: float = _cross2(current, next)
+		cross_sum += cross_value
+		weighted_center += (current + next) * cross_value
+	if absf(cross_sum) <= 0.0000001:
+		return _polygon_bounds(polygon).get_center()
+	return origin + weighted_center / (3.0 * cross_sum)
 
 
 static func _find_curve_polyline_crossings(
