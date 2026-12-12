@@ -1,3 +1,15 @@
+## 2026-12-12 — Junction Geometry Rebuild — Step 5A (Bounded tangent intersections)
+**Commit:** pending user verification
+**Files:** `scripts/core/bounded_geometry_intersections.gd`, `scripts/tests/bounded_geometry_intersections_test.gd`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `CONTEXT.md`
+**Why:** Establish a small, independently testable bounded intersection foundation before adding curve/tangent and curve/curve solvers.
+**What:**
+- Added a finite tangent-path contract using an origin, 3D direction, and signed horizontal station bounds.
+- Added bounded XZ tangent/tangent intersection with explicit finite-path and junction-radius rejection.
+- Preserved both 3D path positions and reported vertical separation/elevation compatibility separately from horizontal intersection.
+- Added a bounded closest-pair query for parallel, near-parallel, collinear, and non-intersecting finite paths. Parallel tie cases prefer the pair nearest the search centre.
+- Kept actual intersections distinct from closest-pair fallbacks.
+**Tested:** Patch application and independent numerical checks only; Godot runtime tests remain pending user verification. No live road-building or rendering integration is included, so no in-editor geometry test is required yet.
+
 ## 2026-12-11 — Junction Geometry Rebuild — Step 4B2 (Physical footprint overlap)
 **Commit:** pending user verification
 **Files:** `scripts/core/road_segment.gd`, `scripts/core/road_geometric_interaction_detector.gd`, `scripts/tests/road_footprint_overlap_test.gd`, `docs/junction_geometry_rebuild_plan.md`

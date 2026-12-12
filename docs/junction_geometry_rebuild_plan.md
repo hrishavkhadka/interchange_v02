@@ -1,6 +1,6 @@
 # Junction Geometry Rebuild — Planning and Implementation Specification
 
-**Status:** Steps 1–3 and Step 4A are user-verified. Step 4B1 (centreline crossings and local elevation classification) is prepared for verification.
+**Status:** Steps 1–3 and Step 4A–4B3 are user-verified. Step 5A (bounded tangent/tangent intersections and closest pairs) is implemented and prepared for user verification.
 **Source snapshot used for this plan:** uploaded project snapshot `b06bae647b32a17cc2971dc1306e1ff5b92ef12e`, reconstructed with the Phase 4C and Phase 4D patches discussed in the previous build sessions.
 **Important:** This is a design and execution plan, not a claim that the proposed geometry has already been implemented or runtime-tested.
 
@@ -302,14 +302,14 @@ This stage is split into small read-only substeps before any placement or topolo
 Implement this in independent read-only gates:
 
 **Step 4B1 — Centreline crossings and local elevation classification**
-- [Implementation prepared] Detect projected centreline intersections between a proposed Curve3D and supplied existing RoadSegments. Use a coarse distance-spaced polyline only to find candidate intervals, then refine the intersection against the original Bezier curves with a bounded numerical solve.
+- [User verified] Detect projected centreline intersections between a proposed Curve3D and supplied existing RoadSegments. Use a coarse distance-spaced polyline only to find candidate intervals, then refine the intersection against the original Bezier curves with a bounded numerical solve.
 - Retain every distinct crossing with both 3D points, both arc-length stations, source Bezier span/parameter, residual, and existing segment identity.
 - Use the existing 5.0 m clearance policy at the refined crossing location: clearance >= 5.0 m is reported as grade-separated (not a junction candidate); less than 5.0 m is a same-level crossing candidate.
 - Do not treat parallel/nearby paths as centreline crossings in this gate. Collinear overlap and physical footprint overlap are handled in Step 4B2.
 - This gate is read-only and does not split roads, create graph nodes, promote junctions, or alter placement decisions.
 
 **Step 4B2 — Physical road-footprint overlap**
-- [Implementation prepared] Detect polygonal footprint overlap beyond centreline crossings, retain overlap area/regions, and evaluate elevation at points inside each overlap region.
+- [User verified] Detect polygonal footprint overlap beyond centreline crossings, retain overlap area/regions, and evaluate elevation at points inside each overlap region.
 - Reuse one `RoadSegment.build_footprint_xz()` implementation for the existing-segment spatial cache and proposed-road candidate footprint, so both sides use the same half-width, horizontal cross-section convention, and 2.0 m sampling.
 - Use `Geometry2D.intersect_polygons()` after a polygon-bounds broad phase. Each returned connected overlap region is retained independently.
 - Ignore regions smaller than the provisional `0.25 m^2` minimum area or `0.05 m` area/perimeter effective-thickness threshold. The second threshold is specifically to reject extremely long, shallow boundary slivers that could pass an area-only test. Boundary-only contact and close parallel near misses must not become candidates.
@@ -335,10 +335,33 @@ Add fixed tests for crossings, near misses, physical overlap, grade separation, 
 
 ### Step 5 — Bounded lane-path intersections and closest pairs
 
-- Enumerate all relevant incoming/outgoing lane pairs across distinct approaches.
-- Implement bounded curve/curve, curve/tangent, and tangent/tangent intersection solvers.
-- Add bounded closest-pair fallback for non-intersecting/parallel paths.
-- Test multiple intersections, near-parallel cases, no-solution cases, elevation filters, and maximum extent.
+Build and validate the solvers independently before enumerating lane pairs or connecting them to junction construction.
+
+#### Step 5A — Bounded tangent/tangent intersections and closest pairs
+- [Implementation prepared] Implement a finite line/tangent input contract: origin, 3D direction (its XZ projection defines horizontal station), and signed minimum/maximum horizontal stations.
+- [Implementation prepared] Solve the unique intersection of two non-parallel tangent paths, accepting it only when both stations are within their finite path bounds and the point is within the configured junction search radius.
+- [Implementation prepared] Preserve both 3D positions/heights at a projected XZ intersection and report vertical separation/elevation compatibility separately from the horizontal intersection result.
+- [Implementation prepared] Treat parallel and collinear paths as having no unique intersection. Provide a separate bounded closest-pair query that retains two points and their separation rather than fabricating an intersection.
+- [Implementation prepared] For the continuum of equally close pairs between parallel paths, choose the pair nearest the logical junction search centre.
+- [Implementation prepared] Add standalone tests for intersecting, finite-bound rejection, search-radius rejection, parallel/near-parallel, collinear, reversed direction, sloped paths, vertical separation, and invalid inputs.
+- This step is calculation-only. No curve, road, graph, placement, lane, or junction code is modified. Godot runtime verification is still pending.
+
+#### Step 5B — Bounded offset-curve/tangent intersections
+- Intersect one mathematical offset-curve span or virtual-chain offset path with a finite tangent continuation.
+- Use bounded interval subdivision and numerical refinement against the true offset evaluator; retain source span/parameter and path station.
+- Return all distinct valid intersections, with residual and elevation diagnostics.
+
+#### Step 5C — Bounded offset-curve/offset-curve intersections
+- Use coarse bounded interval subdivision to generate parameter-pair candidates, then refine against both true offset evaluators.
+- Retain multiple intersections and de-duplicate by geometric point and source parameters.
+- Reject degenerate tangents, offset cusps, excessive residuals, and candidates outside the junction search bounds.
+
+#### Step 5D — Unified bounded closest-pair solver
+- Add closest-pair queries for curve/curve and curve/tangent paths, including parallel and non-intersecting cases.
+- Keep actual intersections and closest-pair fallbacks explicitly distinguishable.
+- Test multiple minima, near-parallel paths, no-solution cases, elevation filters, and maximum extent.
+
+Only after 5A–5D pass independently should Step 6 enumerate all incoming/outgoing lane pairs across distinct approaches.
 
 ### Step 6 — Boundary candidate selection and setback
 

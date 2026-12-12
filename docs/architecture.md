@@ -255,6 +255,13 @@ TODO — purpose unclear from filename alone; fill in when touched.
 - Reversed source segments are evaluated in virtual travel direction. `native_lateral_offset_sign` indicates whether a later offset evaluator must invert the path-relative lateral offset.
 - This class never mutates nodes, segments, curves, or graph membership. A built instance is a snapshot and must be rebuilt after source geometry/topology edits. It is calculation geometry only; rendered `Curve3D`/mesh representations remain unchanged.
 
+### `BoundedGeometryIntersections` — `scripts/core/bounded_geometry_intersections.gd`
+
+- `intersect_bounded_lines(line_a, line_b, search_center, max_search_radius_m, options)` — Solves a projected XZ intersection between two finite line/tangent paths. Each line dictionary supplies `origin: Vector3`, `direction: Vector3`, and signed `min_station_m`/`max_station_m` bounds. Stations are horizontal metres along the normalized XZ direction; the direction's Y-to-horizontal ratio preserves grade.
+- A projected intersection retains the independently evaluated 3D point on each path, horizontal residual, both stations, vertical separation, and elevation-compatibility diagnostic. Finite station bounds and the junction search radius are enforced; remote results are rejected, never clipped back into the junction.
+- Parallel/collinear paths have no unique intersection. `closest_bounded_line_pair(...)` returns two separate bounded points and their horizontal separation. For the continuum of equally close points between parallel paths, the pair nearest the search centre is selected deterministically.
+- Actual intersections and closest-pair fallbacks have distinct `candidate_type` and `is_actual_intersection` values. This class is calculation-only and is not yet connected to lane generation or junction placement.
+
 ### `RoadOps` — `scripts/core/road_ops.gd`
 
 - `find_segment_under_point(pos) -> Variant` — cursor hit test. Projects to `Curve3D` via `_get_closest_point_on_curve`.
