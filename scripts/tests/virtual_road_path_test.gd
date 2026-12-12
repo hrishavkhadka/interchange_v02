@@ -8,6 +8,10 @@ const CurveMathScript = preload("res://scripts/core/curve_math.gd")
 
 var _failures: int = 0
 var _next_node_id: int = 1
+var _test_nodes: Array[RoadNode] = []
+var _test_segments: Array[RoadSegment] = []
+var _test_road_types: Array[RoadType] = []
+var _test_curves: Array[Curve3D] = []
 
 
 func _initialize() -> void:
@@ -20,6 +24,7 @@ func _initialize() -> void:
 	_test_entry_label_and_demand_waypoints_stop_chain()
 	_test_elevation_port_discontinuity_stops_chain()
 	_test_chain_is_read_only()
+	_cleanup_test_objects()
 
 	if _failures == 0:
 		print("[virtual_road_path] PASS: all tests passed")
@@ -259,6 +264,7 @@ func _connect_line(start: RoadNode, finish: RoadNode, road_type: RoadType) -> Ro
 func _connect_curve(
 		start: RoadNode, finish: RoadNode, road_type: RoadType, curve: Curve3D) -> RoadSegment:
 	var segment: RoadSegment = RoadSegmentScript.new()
+	_test_segments.append(segment)
 	segment.start_node = start
 	segment.end_node = finish
 	segment.road_type = road_type
@@ -272,6 +278,7 @@ func _make_node(position: Vector3, is_waypoint: bool = false) -> RoadNode:
 	var node: RoadNode = RoadNodeScript.new(position, _next_node_id)
 	_next_node_id += 1
 	node.is_waypoint = is_waypoint
+	_test_nodes.append(node)
 	return node
 
 
@@ -283,6 +290,7 @@ func _make_road_type(profile_id: String, layout: String) -> RoadType:
 	road_type.lane_width = 3.2
 	road_type.speed_limit_kmh = 50.0
 	road_type.slab_thickness = 0.2
+	_test_road_types.append(road_type)
 	return road_type
 
 
@@ -290,6 +298,7 @@ func _make_line_curve(start: Vector3, finish: Vector3) -> Curve3D:
 	var curve := Curve3D.new()
 	curve.add_point(start)
 	curve.add_point(finish)
+	_test_curves.append(curve)
 	return curve
 
 
@@ -297,6 +306,7 @@ func _make_cubic_curve(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3) -> Cu
 	var curve := Curve3D.new()
 	curve.add_point(p0, Vector3.ZERO, p1 - p0)
 	curve.add_point(p3, p2 - p3, Vector3.ZERO)
+	_test_curves.append(curve)
 	return curve
 
 
@@ -306,3 +316,27 @@ func _expect(condition: bool, description: String) -> void:
 	else:
 		_failures += 1
 		push_error("[FAIL] %s" % description)
+
+
+func _cleanup_test_objects() -> void:
+	# The test graph is cyclic: nodes reference segments and segments reference
+	# their endpoint nodes. Break node-side references before freeing the Node3D
+	# fixtures, then release the resources they owned.
+	for node in _test_nodes:
+		if is_instance_valid(node):
+			node.segment_ends.clear()
+	for segment in _test_segments:
+		if not is_instance_valid(segment):
+			continue
+		segment.start_node = null
+		segment.end_node = null
+		segment.curve = null
+		segment.road_type = null
+		segment.free()
+	for node in _test_nodes:
+		if is_instance_valid(node):
+			node.free()
+	_test_segments.clear()
+	_test_nodes.clear()
+	_test_curves.clear()
+	_test_road_types.clear()

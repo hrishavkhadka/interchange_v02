@@ -115,22 +115,57 @@ func _test_road_footprint_entry_without_endpoint_attachment() -> void:
 	for point in patch:
 		patch_center += point
 	patch_center /= float(patch.size())
-	var farthest_point: Vector2 = patch[0]
-	for point in patch:
-		if point.distance_squared_to(patch_center) > farthest_point.distance_squared_to(patch_center):
-			farthest_point = point
-	var outward: Vector2 = (farthest_point - patch_center).normalized()
-	var start_xz: Vector2 = farthest_point + outward * 1.0
+	# Build a road whose centreline runs parallel to and just outside one patch
+	# edge. Its 6 m-wide physical footprint penetrates the patch, while the
+	# centreline and both endpoints remain outside. The previous fixture chose
+	# a radial direction from the furthest vertex and continued away from the
+	# patch; that did not guarantee any polygon overlap.
+	var longest_edge_index: int = 0
+	var longest_edge_length_squared: float = -1.0
+	for edge_index in range(patch.size()):
+		var edge_vector: Vector2 = patch[(edge_index + 1) % patch.size()] - patch[edge_index]
+		if edge_vector.length_squared() > longest_edge_length_squared:
+			longest_edge_length_squared = edge_vector.length_squared()
+			longest_edge_index = edge_index
+	var edge_start: Vector2 = patch[longest_edge_index]
+	var edge_end: Vector2 = patch[(longest_edge_index + 1) % patch.size()]
+	var edge_direction: Vector2 = (edge_end - edge_start).normalized()
+	var edge_midpoint: Vector2 = (edge_start + edge_end) * 0.5
+	var outward: Vector2 = Vector2(-edge_direction.y, edge_direction.x)
+	if outward.dot(edge_midpoint - patch_center) < 0.0:
+		outward = -outward
+	var candidate_center_offset: float = 1.0
+	var endpoint_margin: float = 5.0
+	var line_center: Vector2 = edge_midpoint + outward * candidate_center_offset
+	var start_xz: Vector2 = line_center - edge_direction * endpoint_margin
+	var end_xz: Vector2 = line_center + edge_direction * endpoint_margin
 	var patch_height: float = JunctionMesh.get_footprint(junction)[0].y + JunctionMesh.JUNCTION_LIFT
 	var candidate: Curve3D = _make_line_curve(
 		Vector3(start_xz.x, patch_height, start_xz.y),
-		Vector3(start_xz.x + outward.x * 16.0, patch_height,
-			start_xz.y + outward.y * 16.0))
+		Vector3(end_xz.x, patch_height, end_xz.y))
+	var candidate_midpoint: Vector2 = (start_xz + end_xz) * 0.5
+	var centreline_stays_outside: bool = true
+	for sample_index in range(9):
+		var sample_distance: float = candidate.get_baked_length() * float(sample_index) / 8.0
+		var sample_position: Vector3 = candidate.sample_baked(sample_distance)
+		if Geometry2D.is_point_in_polygon(Vector2(sample_position.x, sample_position.z), patch):
+			centreline_stays_outside = false
+			break
+	_expect(centreline_stays_outside,
+		"footprint-only fixture keeps its entire centreline outside the junction patch")
+	_expect(JunctionMesh.distance_to_footprint_xz(junction, start_xz) > 0.25
+		and JunctionMesh.distance_to_footprint_xz(junction, end_xz) > 0.25,
+		"footprint-only fixture keeps both endpoints beyond endpoint attachment tolerance")
+	var candidate_footprint: PackedVector2Array = RoadSegment.build_footprint_xz(
+		candidate, road_type.total_width(), 2.0)
+	var geometric_overlap: Array = Geometry2D.intersect_polygons(candidate_footprint, patch)
+	_expect(not geometric_overlap.is_empty(),
+		"footprint-only fixture creates a real road-surface overlap")
 	var result: Dictionary = Detector.detect_junction_region_entries(
 		candidate, road_type, [junction])
 	_expect(bool(result.get("valid", false)), "footprint-entry query is valid")
 	_expect(int(result.get("match_count", 0)) == 1,
-		"road footprint entering a junction is detected even when its endpoint is outside")
+		"road footprint entering a junction is detected even when its centreline and endpoints are outside")
 	if int(result.get("match_count", 0)) == 1:
 		var match_record: Dictionary = result["matches"][0]
 		_expect(match_record.get("endpoint_matches", []).is_empty(),
@@ -363,6 +398,10 @@ func _make_line_curve(start: Vector3, finish: Vector3) -> Curve3D:
 
 
 func _cleanup_test_objects() -> void:
+	# Break node -> segment references before freeing the cyclic test graph.
+	for node in _nodes:
+		if is_instance_valid(node):
+			node.segment_ends.clear()
 	for segment in _segments:
 		if is_instance_valid(segment):
 			segment.curve = null
@@ -370,10 +409,12 @@ func _cleanup_test_objects() -> void:
 			segment.start_node = null
 			segment.end_node = null
 			segment.free()
+	for node in _nodes:
+		if is_instance_valid(node):
+			node.free()
 	_segments.clear()
 	_nodes.clear()
 	_road_types.clear()
-
 
 func _expect(condition: bool, description: String) -> void:
 	if condition:
