@@ -1,3 +1,16 @@
+## 2026-12-12 — Junction Geometry Rebuild — Step 5D2 (Bounded curve/tangent closest pairs)
+**Commit:** pending user commit
+**Files:** `scripts/core/bounded_geometry_intersections.gd`, `scripts/tests/bounded_offset_curve_tangent_closest_pair_test.gd`, `docs/step5d2_curve_tangent_closest_pair.md`, `docs/step5d_curve_curve_closest_pair.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `CONTEXT.md`, `CHANGELOG.md`
+**Why:** Complete the standalone bounded closest-pair calculations for both curve/curve and curve/tangent lane-offset approaches before lane-pair enumeration.
+**What:**
+- Added `closest_bounded_offset_curve_line_pair(...)`, using analytic projection onto a finite tangent station interval and bounded one-dimensional multi-basin minimization along a mathematical offset span.
+- Reused Step 5B for validation and actual intersections. Added deterministic centre-nearest handling for straight parallel continua and Step 5B coincident projected intervals, including reversed direction and grade-separated projected coincidence.
+- Enforced curve-parameter bounds, finite tangent stations, and the horizontal search disk for both pair positions. Preserved tangent grade and reported horizontal and vertical separation independently.
+- Added regression coverage for interior and endpoint projections, bounds, radius, tangent grade, actual intersections, multiple minima, parallel/coincident continua, reversed direction, grade separation, and invalid input.
+- Completed the Step 5D handoff documentation. Step 5D2 and Step 5A–5D1 regression tests were confirmed by the user on Godot 4.7.2.
+- The solver remains one cubic span per call; `VirtualRoadPath` span enumeration/aggregation and live junction integration are not included. Step 6 lane-pair enumeration is next.
+**Tested:** User confirmed the new Step 5D2 test and the previous Step 5 regression tests pass on Godot 4.7.2. No in-editor check was required because the code is calculation-only.
+
 ## 2026-12-12 — Junction Geometry Rebuild — Step 5D1 (Bounded curve/curve closest pairs)
 **Commit:** pending user verification
 **Files:** `scripts/core/bounded_geometry_intersections.gd`, `scripts/tests/bounded_offset_curve_closest_pair_test.gd`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `docs/step5d_curve_curve_closest_pair.md`, `CONTEXT.md`

@@ -37,6 +37,7 @@ The game focuses exclusively on the traffic management and road-building aspects
 | `docs/architecture.md` | Subsystem deep-dive, algorithms, math     | Before touching an unfamiliar subsystem           |
 | `docs/decisions.md`    | Non-obvious design choices with rationale | Before proposing a change to an existing decision |
 | `docs/pitfalls.md`     | Known bugs and traps with cause + fix     | Before editing the affected area                  |
+| `docs/step5d2_curve_tangent_closest_pair.md` | Step 5D2 API, algorithm, test coverage, and limitations | Before using or extending curve/tangent closest pairs |
 
 ## 5. Architecture Summary
 
@@ -65,7 +66,7 @@ Levels are saved as JSON in `user://levels/`:
 
 ## 7. Current Implementation State
 
-- **Junction Geometry Rebuild (incremental, calculation-only foundation):** Steps 1–3, Step 4A–4B3, and Steps 5A–5B have passed user runtime tests on Godot 4.7.2. Step 5C (bounded mathematical offset-curve/offset-curve intersections) is under user runtime verification; recent fixes preserve tangent-contact deduplication, seed shallow chord crossings from exact finite-chord fractions, and associate crossing evidence with the correct refined root. These calculation classes are not connected to live road placement, snapping, or rendering. See `docs/junction_geometry_rebuild_plan.md` for the implementation sequence and current verification state.
+- **Junction Geometry Rebuild (incremental, calculation-only foundation):** Steps 1–3, Step 4A–4B3, and Steps 5A–5D2 have passed user runtime tests on Godot 4.7.2. Step 5 now includes bounded tangent/tangent, offset-curve/tangent, offset-curve/offset-curve intersections, and closest-pair fallbacks for curve/curve and curve/tangent cases. The implementations remain one cubic span per curve per call; `VirtualRoadPath` span enumeration and result aggregation are not implemented. These calculation classes are not connected to live road placement, snapping, junction boundaries, or rendering. Step 6 lane-pair enumeration is next. See `docs/junction_geometry_rebuild_plan.md` for the implementation sequence and verification state.
 
 - **Working**:
   - Road drawing (straight), snapping, T-junctions on straight segments, junction meshes.
@@ -149,8 +150,8 @@ Default cadence is per-phase. Exception: if a phase uncovers a fact that would m
 - Added `BoundedGeometryIntersections.intersect_bounded_offset_curves(...)` for one cubic offset span against another, using the Step 1 `OffsetCurveGeometry` evaluator.
 - Uses bounded uniform sampling and chord broad-phase candidates, damped two-parameter Newton refinement for transverse crossings, and nested bounded closest-distance minimization for tangent/nearly-parallel contacts.
 - Returns distinct roots with both Bezier parameters and 3D positions; coincident projected intervals receive a separate classification and retain vertical-separation range. Parameter bounds and maximum search radius are enforced.
-- Closest-pair fallback queries and aggregation over all `VirtualRoadPath` spans remain Step 5D/later work. This is still standalone calculation code; no live road/junction integration or in-editor check is part of Step 5C.
-- Runtime verification on Godot 4.7.2 is pending user testing. See `docs/junction_geometry_rebuild_plan.md` and `docs/architecture.md`.
+- Closest-pair fallback queries are implemented in Steps 5D1 and 5D2. Aggregation over all `VirtualRoadPath` spans remains future work. This is still standalone calculation code; no live road/junction integration or in-editor check is part of Step 5C.
+- Runtime verification on Godot 4.7.2 passed in the user-side headless test suite. See `docs/junction_geometry_rebuild_plan.md` and `docs/architecture.md`.
 
 - Step 5C follow-up: tangent-contact results are explicitly classified. Duplicate tangent candidates from adjacent chord cells are consolidated using half-cell parameter tolerances; transverse roots retain strict duplicate rules so close genuine crossings are preserved.
 
@@ -167,11 +168,20 @@ Default cadence is per-phase. Exception: if a phase uncovers a fact that would m
 The strict tangent-sine label threshold is not reliable as the sole deduplication key on a float32 flat double root: adjacent non-crossing chord seeds can refine to slightly different tangents, with some candidates falling just above the label threshold. Every isolated result now retains `chord_crossing_seed`. Deduplication merges nearby results only when both came from non-crossing chord pairs and their parameters are within half a source sample cell. If one representative is explicitly classified as tangent, retain it; otherwise retain the lower-residual representative. Chord-crossing roots remain protected by strict duplicate tolerances.
 
 
-## Step 5D1 — bounded offset curve/curve closest pairs (implementation prepared)
+## Step 5D1 — bounded offset curve/curve closest pairs (user-verified)
 
 - Added `BoundedGeometryIntersections.closest_bounded_offset_curve_pair(...)` for one mathematical offset cubic span against another.
 - The query reuses Step 5C to preserve true bounded intersections as actual intersections. For non-intersecting spans, it samples a bounded two-parameter grid, groups connected local-minimum cells into basins, and independently refines each basin with bounded alternating golden-section minimization.
 - Parallel/coincident continua are represented as one connected basin, with the selected pair resolved nearest the requested search centre. Both positions must lie inside the search disk; source parameter bounds are respected.
 - Result distinguishes actual intersections, coincident projected intervals, and ordinary separated closest pairs; includes both parameters/positions, horizontal and vertical separation, elevation compatibility, and local-minimum diagnostics.
-- New test: `scripts/tests/bounded_offset_curve_closest_pair_test.gd`. Godot runtime test is pending user verification. No in-editor check is required because this is isolated calculation code.
-- Scope is Step 5D1 only: one cubic span per side. Curve/tangent closest pair is Step 5D2; VirtualRoadPath span enumeration/aggregation is not yet integrated.
+- New test: `scripts/tests/bounded_offset_curve_closest_pair_test.gd`. The user confirmed the Step 5D1 tests pass on Godot 4.7.2. No in-editor check is required because this is isolated calculation code.
+- Scope is Step 5D1 only: one cubic span per side. VirtualRoadPath span enumeration/aggregation is not yet integrated.
+
+
+## Step 5D2 — bounded offset curve/tangent closest pairs (user-verified)
+
+- Added `BoundedGeometryIntersections.closest_bounded_offset_curve_line_pair(...)` for one mathematical offset cubic span against one finite tangent path. Each offset-curve point is projected analytically onto the tangent's finite XZ station interval; the tangent's 3D grade is preserved when evaluating its position.
+- Reuses Step 5B for validation and actual intersections. The query returns real intersections distinctly, retains all sampled/refined disconnected minima, and uses a deterministic search-centre representative for parallel and coincident continua.
+- Both pair positions must remain inside the horizontal search disk. Curve parameter and finite tangent station bounds are enforced. Horizontal and vertical separation remain independent; projected coincidence does not imply equal elevation. The default grade-separation threshold is 5.0 m, with separation greater than or equal to the threshold classified as grade-separated.
+- New test: `scripts/tests/bounded_offset_curve_tangent_closest_pair_test.gd`. The user confirmed the Step 5D2 and Step 5 regression tests pass on Godot 4.7.2. No in-editor check is required because this is isolated calculation code.
+- Scope is one cubic span per call. VirtualRoadPath span enumeration/aggregation is not integrated. The next planned step is Step 6 lane-pair enumeration.

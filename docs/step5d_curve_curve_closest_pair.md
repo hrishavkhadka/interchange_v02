@@ -44,5 +44,5 @@ Every pair retains `t_a`, `t_b`, `position_a`, `position_b`, `midpoint_3d`, hori
 
 - This first substep evaluates one cubic span per side. It does not yet enumerate every compatible span in a `VirtualRoadPath`.
 - The grid resolution bounds how many distinct basins can be detected. Increase `closest_pair_sample_count` for unusually curved spans or closely spaced local minima; a future adaptive broad phase may be warranted after test/performance evidence.
-- Step 5D2 will add bounded curve/tangent closest pairs using analytic projection onto finite tangent station ranges and a one-dimensional multiple-minimum search.
+- Step 5D2 is now implemented and user-verified. See `docs/step5d2_curve_tangent_closest_pair.md` for the bounded curve/tangent closest-pair API, result semantics, algorithm, tests, and remaining one-span limitation.
 - This is standalone calculation code. It does not modify road topology, meshes, lane curves, junction patches, snapping, or placement.
