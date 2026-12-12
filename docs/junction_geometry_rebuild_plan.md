@@ -369,9 +369,23 @@ Build and validate the solvers independently before enumerating lane pairs or co
 - This step is calculation-only. No road, lane, graph, placement, junction, or rendering code is modified. Godot runtime verification is pending user testing; no in-editor geometry check is required for this standalone solver.
 
 #### Step 5D — Unified bounded closest-pair solver
-- Add closest-pair queries for curve/curve and curve/tangent paths, including parallel and non-intersecting cases.
-- Keep actual intersections and closest-pair fallbacks explicitly distinguishable.
-- Test multiple minima, near-parallel paths, no-solution cases, elevation filters, and maximum extent.
+
+##### Step 5D1 — Bounded curve/curve closest pairs
+
+- [Implementation prepared] For strictly straight, parallel spans with overlapping longitudinal projection intervals, resolve the flat continuum analytically: project the search centre onto the shared interval and invert each span's monotonic station-to-parameter mapping. This avoids coordinate descent drifting to an arbitrary point along the diagonal minimum valley. Curved, non-parallel, non-monotonic, and non-overlapping cases remain with the general multi-basin solver.
+- Add `closest_bounded_offset_curve_pair(...)` for two mathematical offset spans. Reuse Step 5C validation and return an actual bounded intersection as the closest pair when one exists; never downgrade a true intersection to a proximity fallback.
+- For non-intersecting spans, sample a bounded two-parameter distance grid, identify disconnected local-minimum basins, and refine each basin independently with bounded alternating one-dimensional minimization. This avoids relying on a single global unimodal minimizer.
+- Group connected grid minima into one basin for continuum cases such as parallel straight offsets. Select a deterministic representative nearest the search centre when equal-separation pairs exist.
+- Bound both positions of the pair inside the horizontal search disk, respect both source-parameter intervals, and report horizontal and vertical separation independently.
+- Return the selected global closest pair plus the distinct local-minimum candidates and diagnostics. Actual intersections, coincident projected intervals, and separated closest pairs have distinct relationship/status fields.
+- Add tests for parallel offsets, centre-nearest tie resolution, actual intersections, two disconnected local minima, parameter bounds, search radius, grade separation, and invalid input.
+- The first implementation evaluates one source cubic span per side. Multi-span aggregation over `VirtualRoadPath` and curve/tangent closest pairs remain Step 5D2/follow-up work.
+- This is calculation-only. No road, lane, graph, placement, junction, or rendering integration is changed; no in-editor geometry check is required for this isolated solver.
+
+##### Step 5D2 — Bounded curve/tangent closest pairs
+- Add a bounded closest-pair query between one offset cubic span and one finite tangent path, using the analytic projection onto the finite tangent interval and a multi-minimum search along the curve parameter.
+- Preserve a true curve/tangent intersection as an actual intersection, and distinguish parallel/coincident intervals from ordinary separated closest pairs.
+- Test finite tangent endpoints, interior projections, multiple local minima, parallel/coincident paths, elevation, parameter/station bounds, and search radius.
 
 Only after 5A–5D pass independently should Step 6 enumerate all incoming/outgoing lane pairs across distinct approaches.
 

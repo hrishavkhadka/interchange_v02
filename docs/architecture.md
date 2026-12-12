@@ -271,6 +271,15 @@ TODO — purpose unclear from filename alone; fill in when touched.
 - Shared projected intervals are returned as `coincident_or_overlapping_interval`, not as arbitrary isolated samples. Their source parameter interval, minimum separation, nearest search-centre distance, and vertical separation range are retained; grade-separated or mixed-elevation coincidence is therefore distinguishable from an at-grade overlap.
 - Parameter bounds and the search radius are enforced. No closest-pair fallback is fabricated by this method; bounded curve/curve and curve/tangent closest pairs are Step 5D. The method is one cubic span per side per call; virtual-path span enumeration/aggregation is not yet part of the solver. This is calculation-only and has no live road/junction integration.
 
+### Bounded offset-curve closest-pair calculation — Step 5D1
+
+- `BoundedGeometryIntersections.closest_bounded_offset_curve_pair(...)` first delegates to `intersect_bounded_offset_curves(...)`. If a bounded projected intersection exists, it returns the intersection nearest the search centre as an actual zero-horizontal-separation pair; it never relabels an intersection as a proximity fallback.
+- If there is no isolated intersection, it samples a bounded two-parameter grid over the two source cubic spans. Both points of a candidate pair must lie inside the horizontal search disk. The grid is used to identify disconnected local-minimum basins, not as the final geometric answer.
+- Connected local-minimum grid cells are grouped. This treats a continuum of equal minima on parallel/coincident spans as one basin; a deterministic representative nearest the search centre is chosen. Each disconnected basin is refined independently using bounded alternating one-dimensional golden-section minimization.
+- The result returns the global selected pair and the retained local-minimum candidates. Horizontal separation and vertical separation are independent; grade-separated closest pairs remain identifiable. Coincident projected intervals are labelled separately from ordinary separated closest pairs.
+- Initial implementation operates on one source cubic span per side. `closest_bounded_offset_curve_pair` does not yet enumerate `VirtualRoadPath` spans, and curve/tangent closest-pair is the next Step 5D substep. This is calculation-only; no live road, junction, lane, placement, snapping or rendering integration is included.
+
+
 ### `RoadOps` — `scripts/core/road_ops.gd`
 
 - `find_segment_under_point(pos) -> Variant` — cursor hit test. Projects to `Curve3D` via `_get_closest_point_on_curve`.

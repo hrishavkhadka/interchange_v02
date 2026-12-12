@@ -165,3 +165,13 @@ Default cadence is per-phase. Exception: if a phase uncovers a fact that would m
 ## Step 5C tangent deduplication correction
 
 The strict tangent-sine label threshold is not reliable as the sole deduplication key on a float32 flat double root: adjacent non-crossing chord seeds can refine to slightly different tangents, with some candidates falling just above the label threshold. Every isolated result now retains `chord_crossing_seed`. Deduplication merges nearby results only when both came from non-crossing chord pairs and their parameters are within half a source sample cell. If one representative is explicitly classified as tangent, retain it; otherwise retain the lower-residual representative. Chord-crossing roots remain protected by strict duplicate tolerances.
+
+
+## Step 5D1 — bounded offset curve/curve closest pairs (implementation prepared)
+
+- Added `BoundedGeometryIntersections.closest_bounded_offset_curve_pair(...)` for one mathematical offset cubic span against another.
+- The query reuses Step 5C to preserve true bounded intersections as actual intersections. For non-intersecting spans, it samples a bounded two-parameter grid, groups connected local-minimum cells into basins, and independently refines each basin with bounded alternating golden-section minimization.
+- Parallel/coincident continua are represented as one connected basin, with the selected pair resolved nearest the requested search centre. Both positions must lie inside the search disk; source parameter bounds are respected.
+- Result distinguishes actual intersections, coincident projected intervals, and ordinary separated closest pairs; includes both parameters/positions, horizontal and vertical separation, elevation compatibility, and local-minimum diagnostics.
+- New test: `scripts/tests/bounded_offset_curve_closest_pair_test.gd`. Godot runtime test is pending user verification. No in-editor check is required because this is isolated calculation code.
+- Scope is Step 5D1 only: one cubic span per side. Curve/tangent closest pair is Step 5D2; VirtualRoadPath span enumeration/aggregation is not yet integrated.

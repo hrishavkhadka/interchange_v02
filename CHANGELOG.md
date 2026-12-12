@@ -1,3 +1,16 @@
+## 2026-12-12 — Junction Geometry Rebuild — Step 5D1 (Bounded curve/curve closest pairs)
+**Commit:** pending user verification
+**Files:** `scripts/core/bounded_geometry_intersections.gd`, `scripts/tests/bounded_offset_curve_closest_pair_test.gd`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `docs/step5d_curve_curve_closest_pair.md`, `CONTEXT.md`
+**Why:** Add a reliable bounded closest-approach fallback for two mathematical lane-offset curves when no isolated intersection exists, especially for parallel/offset approaches.
+**What:**
+- Added `closest_bounded_offset_curve_pair(...)`, reusing Step 5C validation/intersection results and preserving actual intersections as actual intersections.
+- For non-intersecting spans, samples a bounded two-parameter distance grid, identifies disconnected local-minimum components, and independently refines each component with bounded alternating golden-section minimization.
+- Groups connected flat-minimum grid cells into one basin so parallel/coincident spans do not emit arbitrary collections of equally close pairs. The representative is selected nearest the search centre.
+- Requires both positions in the pair to lie inside the horizontal search disk and respects both source Bezier parameter ranges. Reports horizontal separation, vertical separation, elevation compatibility, local minima, and search diagnostics.
+- Added tests for parallel offsets and centre tie-breaking, true intersections, two disconnected endpoint minima, parameter bounds, search radius, grade separation, and invalid inputs.
+- This substep is one source cubic span per side. Curve/tangent closest pairs and virtual-path multi-span aggregation remain later work. No live geometry/placement integration or in-editor check is included.
+**Tested:** Source review, independent numerical grid checks for the parallel continuum and two-endpoint-minima fixtures, and patch-application verification only. Godot 4.7.2 runtime tests are pending user verification.
+
 # Changelog
 
 Append-only log of every phase commit. **Newest entries at the top.**
@@ -197,3 +210,11 @@ Append-only log of every phase commit. **Newest entries at the top.**
 - For finite sampled chords that genuinely cross, initialize the curve/curve refinement from their direct 2D line-intersection fractions instead of the closest-segment-pair result. The latter deliberately treats sufficiently small determinants as parallel, which can give a poor seed for shallow yet real chord crossings.
 - Continue using closest-pair fractions only for non-crossing chord candidates. Expose the actual refinement seed parameters on accepted results for diagnostics.
 - Keep local crossing-evidence association bounded by half a parameter sample step on BOTH source curves, preserving independent evidence for the two close-root regression intersections.
+
+
+## Step 5D1 parallel-continuum selection correction
+
+- Resolve straight, parallel offset spans with overlapping longitudinal projection intervals analytically instead of relying on coordinate descent along a flat diagonal minimum valley.
+- Select the common longitudinal station nearest the junction/search centre, invert each span's monotonic offset-station mapping to recover Bezier parameters, and preserve both 3D positions and vertical separation.
+- Keep curved, non-parallel, non-monotonic, and non-overlapping spans on the general bounded multi-basin solver.
+- Add a reversed-span regression to verify direction-independent centre selection.
