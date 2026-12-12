@@ -12,6 +12,11 @@ func _initialize() -> void:
 	_test_search_radius_bounds_both_pair_positions()
 	_test_sloped_tangent_height_is_preserved()
 	_test_actual_intersection_is_not_downgraded()
+	_test_multiple_disconnected_local_minima_are_retained()
+	_test_parallel_continuum_selects_nearest_search_centre()
+	_test_parallel_continuum_respects_finite_overlap()
+	_test_reversed_parallel_continuum_uses_centre_projection()
+	_test_coincident_interval_selects_centre_nearest_pair_and_keeps_grade_separation()
 	_test_invalid_inputs_are_rejected()
 
 	if _failures == 0:
@@ -121,6 +126,109 @@ func _test_actual_intersection_is_not_downgraded() -> void:
 				"actual crossing has a distinct closest-pair status")
 		_expect(float(result["horizontal_separation_m"]) < 0.0001,
 				"actual crossing has negligible horizontal separation")
+
+
+func _test_multiple_disconnected_local_minima_are_retained() -> void:
+	var curve := _make_cubic(
+		Vector3(-0.49301069, 0.0, 0.82489435),
+		Vector3(-4.32243602, 0.0, -4.62563912),
+		Vector3(4.89461958, 0.0, 2.47940882),
+		Vector3(0.82842230, 0.0, 0.44826316))
+	var tangent := _horizontal_tangent(-0.5, 0.0, 1.0)
+	var result: Dictionary = _closest(
+		curve, tangent, Vector3.ZERO, 10.0, 0.0, 1.0,
+		{"closest_pair_sample_count": 96})
+	_expect(bool(result.get("valid", false)), "multi-minimum curve/tangent query is valid")
+	_expect(bool(result.get("has_pair", false)), "multi-minimum curve/tangent query finds a pair")
+	if not bool(result.get("has_pair", false)):
+		return
+	var minima: Array = result.get("local_minima", [])
+	_expect(minima.size() >= 2, "two or more disconnected closest-approach basins are retained")
+	var has_early_basin: bool = false
+	var has_later_basin: bool = false
+	for minimum_variant in minima:
+		var minimum: Dictionary = minimum_variant
+		var parameter: float = float(minimum["t"])
+		if parameter < 0.12:
+			has_early_basin = true
+		if parameter > 0.4 and parameter < 0.8:
+			has_later_basin = true
+	_expect(has_early_basin, "first disconnected minimum is retained near the early curve section")
+	_expect(has_later_basin, "second disconnected minimum is retained on the later curve section")
+	_expect(int(result.get("local_minimum_count", 0)) == minima.size(),
+			"reported local-minimum count matches the returned minima")
+
+
+func _test_parallel_continuum_selects_nearest_search_centre() -> void:
+	var curve := _make_horizontal(2.5, 0.0, -10.0, 10.0)
+	var tangent := _horizontal_tangent(-10.0, 0.0, 20.0)
+	var result: Dictionary = _closest(curve, tangent, Vector3(1.0, 0.0, 0.0), 15.0)
+	_expect(bool(result.get("has_pair", false)), "parallel separated paths produce a closest pair")
+	if not bool(result.get("has_pair", false)):
+		return
+	_expect(str(result.get("status", "")) == "closest_pair",
+			"separated parallel continuum remains an ordinary closest pair")
+	_expect(str(result.get("relationship", "")) == "parallel_or_near_parallel",
+			"parallel continuum relationship is identified")
+	_expect(absf(float(result["t"]) - 0.55) < 0.002,
+			"parallel continuum representative projects the search centre onto the shared interval")
+	_expect(absf(float(result["tangent_station_m"]) - 11.0) < 0.01,
+			"parallel continuum uses the matching finite tangent station")
+	_expect(absf(float(result["horizontal_separation_m"]) - 2.5) < 0.001,
+			"parallel continuum separation remains constant")
+	var minima: Array = result.get("local_minima", [])
+	_expect(minima.size() == 1 and bool(minima[0].get("is_continuum", false)),
+			"parallel continuum is represented as one connected minimum basin")
+
+
+func _test_parallel_continuum_respects_finite_overlap() -> void:
+	var curve := _make_horizontal(2.0, 0.0, 2.0, 10.0)
+	var tangent := _horizontal_tangent(-5.0, 0.0, 10.0)
+	var result: Dictionary = _closest(curve, tangent, Vector3.ZERO, 12.0)
+	_expect(bool(result.get("has_pair", false)), "partially overlapping parallel paths produce a pair")
+	if bool(result.get("has_pair", false)):
+		_expect(absf(float(result["t"])) < 0.002,
+				"centre projection clamps to the start of the shared curve interval")
+		_expect(absf(float(result["tangent_station_m"]) - 7.0) < 0.01,
+				"finite tangent overlap is respected when selecting a continuum representative")
+
+
+func _test_reversed_parallel_continuum_uses_centre_projection() -> void:
+	var reversed_curve := _make_cubic(
+		Vector3(10.0, 0.0, 2.0),
+		Vector3(10.0 - 20.0 / 3.0, 0.0, 2.0),
+		Vector3(-10.0 + 20.0 / 3.0, 0.0, 2.0),
+		Vector3(-10.0, 0.0, 2.0))
+	var tangent := _horizontal_tangent(-10.0, 0.0, 20.0)
+	var result: Dictionary = _closest(reversed_curve, tangent, Vector3(1.0, 0.0, 0.0), 15.0)
+	_expect(bool(result.get("has_pair", false)), "reversed parallel paths produce a closest pair")
+	if bool(result.get("has_pair", false)):
+		_expect(absf(float(result["t"]) - 0.45) < 0.002,
+				"reversed curve parameter maps correctly to the centre-nearest station")
+		_expect(absf(float(result["tangent_station_m"]) - 11.0) < 0.01,
+				"reversed parallel curve retains the correct tangent station")
+
+
+func _test_coincident_interval_selects_centre_nearest_pair_and_keeps_grade_separation() -> void:
+	var curve := _make_horizontal(0.0, 6.0, -10.0, 10.0)
+	var tangent := _horizontal_tangent(-10.0, 0.0, 20.0)
+	var result: Dictionary = _closest(curve, tangent, Vector3(2.0, 0.0, 0.0), 15.0)
+	_expect(bool(result.get("has_pair", false)), "coincident projected interval produces a closest pair")
+	if not bool(result.get("has_pair", false)):
+		return
+	_expect(str(result.get("status", "")) == "closest_pair_on_coincident_interval",
+			"coincident projected paths have a dedicated interval status")
+	_expect(absf(float(result["t"]) - 0.6) < 0.002,
+			"coincident interval representative is selected nearest the search centre")
+	_expect(absf(float(result["horizontal_separation_m"])) < 0.0001,
+			"coincident projected interval has negligible horizontal separation")
+	_expect(absf(float(result["vertical_separation_m"]) - 6.0) < 0.001,
+			"coincident projected interval preserves vertical separation")
+	_expect(bool(result.get("is_grade_separated", false)),
+			"coincident projected interval can still be grade separated")
+	var minima: Array = result.get("local_minima", [])
+	_expect(minima.size() == 1 and bool(minima[0].get("is_continuum", false)),
+			"coincident interval is represented as one connected continuum")
 
 
 func _test_invalid_inputs_are_rejected() -> void:

@@ -1303,8 +1303,8 @@ static func closest_bounded_offset_curve_pair(
 ## finite tangent path. The tangent point is the analytic XZ projection of each
 ## evaluated curve point, clamped to the finite station interval (and search disk).
 ## Step 5B remains authoritative for actual intersections and input validation.
-## This first substep refines the best sampled basin; disconnected multi-minimum
-## enumeration is added in Step 5D2-B.
+## Disconnected minima are found and refined independently; straight parallel and
+## coincident continua receive deterministic centre-nearest representatives.
 static func closest_bounded_offset_curve_line_pair(
 		curve: Curve3D,
 		span_index: int,
@@ -1400,17 +1400,41 @@ static func closest_bounded_offset_curve_line_pair(
 			"intersection_query_status": str(intersection_query.get("status", "no_intersection")),
 		}
 
+	var coincident_interval: bool = bool(intersection_query.get("has_bounded_overlap", false)) \
+			and str(intersection_query.get("status", "")) == "coincident_or_collinear_overlap"
+	if coincident_interval:
+		var coincident_result: Dictionary = _try_resolve_coincident_offset_curve_line_interval(
+			curve, span_index, lateral_offset_m, curve_t_min, curve_t_max,
+			prepared_line, clipped_line, intersection_query,
+			search_center_xz, radius_squared, max_search_radius_m, vertical_tolerance, options)
+		if bool(coincident_result.get("valid", false)) \
+				and bool(coincident_result.get("has_pair", false)):
+			return coincident_result
+	else:
+		var parallel_continuum: Dictionary = _try_resolve_linear_parallel_offset_curve_line_continuum(
+			curve, span_index, lateral_offset_m, curve_t_min, curve_t_max,
+			prepared_line, clipped_line, search_center_xz,
+			radius_squared, max_search_radius_m, vertical_tolerance, options)
+		if bool(parallel_continuum.get("valid", false)) \
+				and bool(parallel_continuum.get("has_pair", false)):
+			parallel_continuum["intersection_query_status"] = str(
+				intersection_query.get("status", "no_intersection"))
+			return parallel_continuum
+
 	var sample_count: int = clampi(
 		int(options.get("closest_pair_sample_count", DEFAULT_CLOSEST_PAIR_SAMPLE_COUNT)),
 		MIN_CLOSEST_PAIR_SAMPLE_COUNT, MAX_CLOSEST_PAIR_SAMPLE_COUNT)
+	var grid_epsilon_m2: float = maxf(
+		float(options.get("closest_pair_grid_minimum_epsilon_m2", DEFAULT_CLOSEST_PAIR_GRID_EPSILON_M2)),
+		0.0)
 	var tie_tolerance_m: float = maxf(
 		float(options.get("closest_pair_tie_tolerance_m", DEFAULT_CLOSEST_PAIR_TIE_TOLERANCE_M)),
 		0.0)
 	var refinement_iterations: int = clampi(
 		int(options.get("closest_pair_refinement_iterations", DEFAULT_CLOSEST_PAIR_GOLDEN_ITERATIONS)),
 		8, 48)
-	var sample_step: float = (curve_t_max - curve_t_min) / float(sample_count)
-	var best_candidate: Dictionary = {}
+	var search_distance_samples: Array[float] = []
+	var sample_candidates: Array[Dictionary] = []
 	var valid_sample_count: int = 0
 	for sample_index in range(sample_count + 1):
 		var sample_t: float = lerpf(
@@ -1418,13 +1442,15 @@ static func closest_bounded_offset_curve_line_pair(
 		var candidate: Dictionary = _make_offset_curve_line_candidate(
 			curve, span_index, lateral_offset_m, sample_t,
 			prepared_line, clipped_line, search_center_xz, radius_squared, vertical_tolerance)
-		if not bool(candidate.get("valid", false)):
-			continue
-		valid_sample_count += 1
-		if _is_better_offset_curve_line_candidate(candidate, best_candidate, tie_tolerance_m):
-			best_candidate = candidate
+		sample_candidates.append(candidate)
+		if bool(candidate.get("valid", false)):
+			valid_sample_count += 1
+			var separation: float = float(candidate["horizontal_separation_m"])
+			search_distance_samples.append(separation * separation)
+		else:
+			search_distance_samples.append(INF)
 
-	if best_candidate.is_empty():
+	if valid_sample_count == 0:
 		return {
 			"valid": true,
 			"has_pair": false,
@@ -1432,34 +1458,101 @@ static func closest_bounded_offset_curve_line_pair(
 			"reason": "no_sampled_curve_point_and_projected_tangent_point_are_both_inside_search_disk",
 			"candidate_type": "bounded_offset_curve_tangent_closest_pair",
 			"is_actual_intersection": false,
-			"is_coincident_interval": false,
+			"is_coincident_interval": coincident_interval,
 			"sample_count": sample_count + 1,
 			"valid_sample_count": 0,
 			"intersection_query_status": str(intersection_query.get("status", "no_intersection")),
 		}
 
-	# Refine only the best sampled basin in 5D2-A. 5D2-B will identify and refine
-	# every disconnected local-minimum basin independently.
-	var seed_t: float = float(best_candidate["t"])
-	var refinement_min: float = maxf(curve_t_min, seed_t - sample_step)
-	var refinement_max: float = minf(curve_t_max, seed_t + sample_step)
-	if refinement_max > refinement_min + INPUT_EPSILON:
-		var refined: Dictionary = _minimize_bounded_offset_curve_line_parameter(
-			curve, span_index, lateral_offset_m, prepared_line, clipped_line,
-			search_center_xz, radius_squared, vertical_tolerance,
-			refinement_min, refinement_max, seed_t, refinement_iterations)
-		if bool(refined.get("valid", false)):
-			var refined_candidate: Dictionary = _make_offset_curve_line_candidate(
-				curve, span_index, lateral_offset_m, float(refined["t"]),
-				prepared_line, clipped_line, search_center_xz, radius_squared, vertical_tolerance)
-			if bool(refined_candidate.get("valid", false)) \
-					and _is_better_offset_curve_line_candidate(
-					refined_candidate, best_candidate, tie_tolerance_m):
-				best_candidate = refined_candidate
+	var seed_samples: Array[int] = _collect_offset_curve_line_local_minimum_samples(
+		search_distance_samples, grid_epsilon_m2)
+	if seed_samples.is_empty():
+		var fallback_index: int = -1
+		for sample_index in range(sample_candidates.size()):
+			var candidate: Dictionary = sample_candidates[sample_index]
+			if not bool(candidate.get("valid", false)):
+				continue
+			if fallback_index < 0 or _is_better_offset_curve_line_candidate(
+				candidate, sample_candidates[fallback_index], tie_tolerance_m):
+				fallback_index = sample_index
+		if fallback_index >= 0:
+			seed_samples.append(fallback_index)
+	if seed_samples.is_empty():
+		return {
+			"valid": true,
+			"has_pair": false,
+			"status": "no_valid_local_minimum",
+			"reason": "bounded_parameter_samples_have_no_finite_candidate",
+			"candidate_type": "bounded_offset_curve_tangent_closest_pair",
+			"is_actual_intersection": false,
+			"is_coincident_interval": coincident_interval,
+			"finite_sample_count": valid_sample_count,
+		}
 
-	var coincident_interval: bool = bool(intersection_query.get("has_bounded_overlap", false)) \
-			and str(intersection_query.get("status", "")) in [
-				"coincident_or_collinear_overlap", "coincident_or_overlapping_interval"]
+	var components: Array = _connected_offset_curve_line_minimum_components(seed_samples)
+	var local_minima: Array[Dictionary] = []
+	for component_index in range(components.size()):
+		var component: Array = components[component_index]
+		var seed_index: int = _find_best_offset_curve_line_component_sample(
+			component, sample_candidates, tie_tolerance_m)
+		if seed_index < 0:
+			continue
+		var seed_candidate: Dictionary = sample_candidates[seed_index].duplicate(true)
+		var seed_t: float = float(seed_candidate["t"])
+		var first_component_index: int = int(component[0])
+		var last_component_index: int = int(component[component.size() - 1])
+		var refinement_min: float = maxf(
+			curve_t_min, lerpf(curve_t_min, curve_t_max,
+				float(first_component_index - 1) / float(sample_count)))
+		var refinement_max: float = minf(
+			curve_t_max, lerpf(curve_t_min, curve_t_max,
+				float(last_component_index + 1) / float(sample_count)))
+		var selected_candidate: Dictionary = seed_candidate
+		if refinement_max > refinement_min + INPUT_EPSILON:
+			var refined: Dictionary = _minimize_bounded_offset_curve_line_parameter(
+				curve, span_index, lateral_offset_m, prepared_line, clipped_line,
+				search_center_xz, radius_squared, vertical_tolerance,
+				refinement_min, refinement_max, seed_t, refinement_iterations)
+			if bool(refined.get("valid", false)):
+				var refined_candidate: Dictionary = _make_offset_curve_line_candidate(
+					curve, span_index, lateral_offset_m, float(refined["t"]),
+					prepared_line, clipped_line, search_center_xz, radius_squared, vertical_tolerance)
+				if bool(refined_candidate.get("valid", false)) \
+						and _is_better_offset_curve_line_candidate(
+						refined_candidate, selected_candidate, tie_tolerance_m):
+					selected_candidate = refined_candidate
+		selected_candidate["local_minimum_index"] = component_index
+		selected_candidate["seed_sample_count"] = component.size()
+		selected_candidate["seed_t_min"] = lerpf(
+			curve_t_min, curve_t_max, float(first_component_index) / float(sample_count))
+		selected_candidate["seed_t_max"] = lerpf(
+			curve_t_min, curve_t_max, float(last_component_index) / float(sample_count))
+		local_minima.append(selected_candidate)
+
+	if local_minima.is_empty():
+		return {
+			"valid": true,
+			"has_pair": false,
+			"status": "no_refined_pair_within_search_radius",
+			"reason": "all_local_minimum_basins_failed_refinement_or_radius_validation",
+			"candidate_type": "bounded_offset_curve_tangent_closest_pair",
+			"is_actual_intersection": false,
+			"is_coincident_interval": coincident_interval,
+			"local_minimum_seed_count": seed_samples.size(),
+			"local_minimum_component_count": components.size(),
+		}
+
+	local_minima.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var separation_a: float = float(a["horizontal_separation_m"])
+		var separation_b: float = float(b["horizontal_separation_m"])
+		if absf(separation_a - separation_b) > tie_tolerance_m:
+			return separation_a < separation_b
+		var centre_distance_a: float = float(a["distance_from_search_center_m"])
+		var centre_distance_b: float = float(b["distance_from_search_center_m"])
+		if absf(centre_distance_a - centre_distance_b) > DEFAULT_TIE_TOLERANCE_M:
+			return centre_distance_a < centre_distance_b
+		return float(a["t"]) < float(b["t"]))
+	var best_candidate: Dictionary = local_minima[0]
 	var relationship: String = "coincident_interval" if coincident_interval else "non_intersecting"
 	if not coincident_interval:
 		var curve_evaluation: Dictionary = OffsetGeometry.evaluate(
@@ -1472,13 +1565,10 @@ static func closest_bounded_offset_curve_line_pair(
 				var parallel_sine: float = absf(curve_tangent.normalized().cross(tangent_direction))
 				if parallel_sine <= DEFAULT_CURVE_CURVE_TANGENT_CLASSIFICATION_SINE:
 					relationship = "parallel_or_near_parallel"
-
-	var final_status: String = "closest_pair_on_coincident_interval" \
-			if coincident_interval else "closest_pair"
 	return {
 		"valid": true,
 		"has_pair": true,
-		"status": final_status,
+		"status": "closest_pair_on_coincident_interval" if coincident_interval else "closest_pair",
 		"relationship": relationship,
 		"candidate_type": "bounded_offset_curve_tangent_closest_pair",
 		"is_actual_intersection": false,
@@ -1495,8 +1585,10 @@ static func closest_bounded_offset_curve_line_pair(
 		"elevation_compatible": bool(best_candidate["elevation_compatible"]),
 		"is_grade_separated": bool(best_candidate["is_grade_separated"]),
 		"distance_from_search_center_m": float(best_candidate["distance_from_search_center_m"]),
-		"local_minima": [best_candidate.duplicate(true)],
-		"local_minimum_count": 1,
+		"local_minima": local_minima,
+		"local_minimum_count": local_minima.size(),
+		"local_minimum_seed_count": seed_samples.size(),
+		"local_minimum_component_count": components.size(),
 		"sample_count": sample_count + 1,
 		"valid_sample_count": valid_sample_count,
 		"search_radius_m": max_search_radius_m,
@@ -1507,9 +1599,317 @@ static func closest_bounded_offset_curve_line_pair(
 		"curve_id": options.get("curve_id", "offset_curve"),
 		"tangent_id": prepared_line["id"],
 		"intersection_query_status": str(intersection_query.get("status", "no_intersection")),
-		"selection_method": "sampled_projection_with_bounded_local_refinement",
+		"selection_method": "sampled_projection_with_bounded_multi_basin_refinement",
 	}
 
+
+static func _collect_offset_curve_line_local_minimum_samples(
+		distance_squared_samples: Array[float],
+		grid_epsilon_m2: float) -> Array[int]:
+	var seeds: Array[int] = []
+	for sample_index in range(distance_squared_samples.size()):
+		var current_distance: float = distance_squared_samples[sample_index]
+		if not _is_finite_float(current_distance):
+			continue
+		var has_lower_neighbour: bool = false
+		for neighbour_index in [sample_index - 1, sample_index + 1]:
+			if neighbour_index < 0 or neighbour_index >= distance_squared_samples.size():
+				continue
+			var neighbour_distance: float = distance_squared_samples[neighbour_index]
+			if _is_finite_float(neighbour_distance) \
+					and neighbour_distance < current_distance - grid_epsilon_m2:
+				has_lower_neighbour = true
+				break
+		if not has_lower_neighbour:
+			seeds.append(sample_index)
+	return seeds
+
+
+static func _connected_offset_curve_line_minimum_components(seed_samples: Array[int]) -> Array:
+	var components: Array = []
+	var current_component: Array[int] = []
+	var previous_index: int = -2
+	for sample_index in seed_samples:
+		if current_component.is_empty() or sample_index <= previous_index + 1:
+			current_component.append(sample_index)
+		else:
+			components.append(current_component)
+			current_component = []
+			current_component.append(sample_index)
+		previous_index = sample_index
+	if not current_component.is_empty():
+		components.append(current_component)
+	return components
+
+
+static func _find_best_offset_curve_line_component_sample(
+		component: Array,
+		sample_candidates: Array[Dictionary],
+		tie_tolerance_m: float) -> int:
+	var best_index: int = -1
+	for sample_index_variant in component:
+		var sample_index: int = int(sample_index_variant)
+		var candidate: Dictionary = sample_candidates[sample_index]
+		if not bool(candidate.get("valid", false)):
+			continue
+		if best_index < 0 or _is_better_offset_curve_line_candidate(
+			candidate, sample_candidates[best_index], tie_tolerance_m):
+			best_index = sample_index
+	return best_index
+
+
+static func _try_resolve_coincident_offset_curve_line_interval(
+		curve: Curve3D,
+		span_index: int,
+		lateral_offset_m: float,
+		curve_t_min: float,
+		curve_t_max: float,
+		prepared_line: Dictionary,
+		clipped_line: Dictionary,
+		intersection_query: Dictionary,
+		search_center_xz: Vector2,
+		radius_squared: float,
+		max_search_radius_m: float,
+		vertical_tolerance: float,
+		options: Dictionary) -> Dictionary:
+	var overlap_min: float = float(intersection_query.get("overlap_station_min_m", INF))
+	var overlap_max: float = float(intersection_query.get("overlap_station_max_m", -INF))
+	if not _is_finite_float(overlap_min) or not _is_finite_float(overlap_max) \
+			or overlap_max < overlap_min - DEFAULT_PARAMETER_EPSILON_M:
+		return {"valid": false, "reason": "coincident_overlap_station_bounds_are_invalid"}
+	var line_origin_xz: Vector2 = _to_xz(prepared_line["origin"])
+	var line_direction: Vector2 = prepared_line["direction_xz"]
+	var centre_station: float = (search_center_xz - line_origin_xz).dot(line_direction)
+	var target_station: float = clampf(centre_station, overlap_min, overlap_max)
+	var selected_t: float = _parameter_at_offset_curve_line_station(
+		curve, span_index, lateral_offset_m, curve_t_min, curve_t_max,
+		prepared_line, target_station)
+	var overlap_t_a: float = _parameter_at_offset_curve_line_station(
+		curve, span_index, lateral_offset_m, curve_t_min, curve_t_max,
+		prepared_line, overlap_min)
+	var overlap_t_b: float = _parameter_at_offset_curve_line_station(
+		curve, span_index, lateral_offset_m, curve_t_min, curve_t_max,
+		prepared_line, overlap_max)
+	var candidate: Dictionary = _make_offset_curve_line_candidate(
+		curve, span_index, lateral_offset_m, selected_t,
+		prepared_line, clipped_line, search_center_xz, radius_squared, vertical_tolerance)
+	if not bool(candidate.get("valid", false)):
+		return {"valid": false, "reason": "centre_nearest_coincident_pair_falls_outside_search_disk"}
+	candidate["is_continuum"] = true
+	candidate["continuum_station_min_m"] = overlap_min
+	candidate["continuum_station_max_m"] = overlap_max
+	candidate["continuum_t_min"] = minf(overlap_t_a, overlap_t_b)
+	candidate["continuum_t_max"] = maxf(overlap_t_a, overlap_t_b)
+	candidate["local_minimum_index"] = 0
+	candidate["seed_sample_count"] = 0
+	return {
+		"valid": true,
+		"has_pair": true,
+		"status": "closest_pair_on_coincident_interval",
+		"relationship": "coincident_interval",
+		"candidate_type": "bounded_offset_curve_tangent_closest_pair",
+		"is_actual_intersection": false,
+		"is_coincident_interval": true,
+		"span_index": span_index,
+		"t": selected_t,
+		"lateral_offset_m": lateral_offset_m,
+		"tangent_station_m": float(candidate["tangent_station_m"]),
+		"curve_position": candidate["curve_position"],
+		"tangent_position": candidate["tangent_position"],
+		"midpoint_3d": candidate["midpoint_3d"],
+		"horizontal_separation_m": float(candidate["horizontal_separation_m"]),
+		"vertical_separation_m": float(candidate["vertical_separation_m"]),
+		"elevation_compatible": bool(candidate["elevation_compatible"]),
+		"is_grade_separated": bool(candidate["is_grade_separated"]),
+		"distance_from_search_center_m": float(candidate["distance_from_search_center_m"]),
+		"local_minima": [candidate.duplicate(true)],
+		"local_minimum_count": 1,
+		"local_minimum_seed_count": 1,
+		"local_minimum_component_count": 1,
+		"sample_count": 0,
+		"valid_sample_count": 0,
+		"search_radius_m": max_search_radius_m,
+		"curve_t_min": curve_t_min,
+		"curve_t_max": curve_t_max,
+		"tangent_station_min_m": float(clipped_line["min_station_m"]),
+		"tangent_station_max_m": float(clipped_line["max_station_m"]),
+		"curve_id": options.get("curve_id", "offset_curve"),
+		"tangent_id": prepared_line["id"],
+		"intersection_query_status": str(intersection_query.get("status", "coincident_or_collinear_overlap")),
+		"selection_method": "centre_projection_on_coincident_station_interval",
+	}
+
+
+static func _try_resolve_linear_parallel_offset_curve_line_continuum(
+		curve: Curve3D,
+		span_index: int,
+		lateral_offset_m: float,
+		curve_t_min: float,
+		curve_t_max: float,
+		prepared_line: Dictionary,
+		clipped_line: Dictionary,
+		search_center_xz: Vector2,
+		radius_squared: float,
+		max_search_radius_m: float,
+		vertical_tolerance: float,
+		options: Dictionary) -> Dictionary:
+	var straightness_tolerance: float = maxf(
+		float(options.get("linear_continuum_straightness_tolerance_m", 0.0001)), 0.000001)
+	var parallel_sine_tolerance: float = clampf(
+		float(options.get("linear_continuum_parallel_sine_tolerance", 0.000001)),
+		0.00000001, 0.001)
+	var fractions: Array[float] = [0.0, 0.25, 0.5, 0.75, 1.0]
+	var sampled_positions: Array[Vector3] = []
+	var sampled_stations: Array[float] = []
+	for fraction_variant in fractions:
+		var fraction: float = float(fraction_variant)
+		var parameter: float = lerpf(curve_t_min, curve_t_max, fraction)
+		var evaluated: Dictionary = OffsetGeometry.evaluate(
+			curve, span_index, parameter, lateral_offset_m)
+		if not bool(evaluated.get("valid", false)):
+			return {"valid": false, "reason": "invalid_parallel_continuum_curve_sample"}
+		var position: Vector3 = evaluated["position"]
+		var position_xz: Vector2 = _to_xz(position)
+		var tangent: Vector2 = Vector2(evaluated["derivative"].x, evaluated["derivative"].z)
+		if sampled_positions.is_empty():
+			sampled_positions.append(position)
+		else:
+			var anchor_xz: Vector2 = _to_xz(sampled_positions[0])
+			if absf((position_xz - anchor_xz).cross(prepared_line["direction_xz"])) > straightness_tolerance:
+				return {"valid": false, "reason": "offset_curve_is_not_straight_and_parallel"}
+			sampled_positions.append(position)
+		if tangent.length_squared() > INPUT_EPSILON \
+				and absf(tangent.normalized().cross(prepared_line["direction_xz"])) > parallel_sine_tolerance:
+			return {"valid": false, "reason": "offset_curve_tangent_is_not_parallel"}
+		var station: float = (position_xz - _to_xz(prepared_line["origin"])).dot(
+			prepared_line["direction_xz"])
+		sampled_stations.append(station)
+
+	var station_start: float = sampled_stations[0]
+	var station_end: float = sampled_stations[sampled_stations.size() - 1]
+	if absf(station_end - station_start) <= straightness_tolerance:
+		return {"valid": false, "reason": "parallel_offset_curve_has_no_longitudinal_extent"}
+	var increasing: bool = station_end > station_start
+	for station_index in range(1, sampled_stations.size()):
+		var previous_station: float = sampled_stations[station_index - 1]
+		var current_station: float = sampled_stations[station_index]
+		if increasing and current_station < previous_station - straightness_tolerance:
+			return {"valid": false, "reason": "parallel_offset_curve_station_is_not_monotonic"}
+		if not increasing and current_station > previous_station + straightness_tolerance:
+			return {"valid": false, "reason": "parallel_offset_curve_station_is_not_monotonic"}
+
+	var overlap_min: float = maxf(
+		minf(station_start, station_end), float(clipped_line["min_station_m"]))
+	var overlap_max: float = minf(
+		maxf(station_start, station_end), float(clipped_line["max_station_m"]))
+	if overlap_max <= overlap_min + straightness_tolerance:
+		return {"valid": false, "reason": "parallel_paths_have_no_shared_longitudinal_interval"}
+	var centre_station: float = (
+		search_center_xz - _to_xz(prepared_line["origin"])
+		).dot(prepared_line["direction_xz"])
+	var target_station: float = clampf(centre_station, overlap_min, overlap_max)
+	var selected_t: float = _parameter_at_offset_curve_line_station(
+		curve, span_index, lateral_offset_m, curve_t_min, curve_t_max,
+		prepared_line, target_station)
+	var overlap_t_a: float = _parameter_at_offset_curve_line_station(
+		curve, span_index, lateral_offset_m, curve_t_min, curve_t_max,
+		prepared_line, overlap_min)
+	var overlap_t_b: float = _parameter_at_offset_curve_line_station(
+		curve, span_index, lateral_offset_m, curve_t_min, curve_t_max,
+		prepared_line, overlap_max)
+	var candidate: Dictionary = _make_offset_curve_line_candidate(
+		curve, span_index, lateral_offset_m, selected_t,
+		prepared_line, clipped_line, search_center_xz, radius_squared, vertical_tolerance)
+	if not bool(candidate.get("valid", false)):
+		return {"valid": false, "reason": "centre_nearest_parallel_pair_falls_outside_search_disk"}
+	var coincident_tolerance: float = maxf(
+		float(options.get("coincident_tolerance_m", DEFAULT_OFFSET_COINCIDENT_TOLERANCE_M)),
+		0.000001)
+	if float(candidate["horizontal_separation_m"]) <= coincident_tolerance:
+		return {"valid": false, "reason": "parallel_continuum_is_coincident"}
+	candidate["is_continuum"] = true
+	candidate["continuum_station_min_m"] = overlap_min
+	candidate["continuum_station_max_m"] = overlap_max
+	candidate["continuum_t_min"] = minf(overlap_t_a, overlap_t_b)
+	candidate["continuum_t_max"] = maxf(overlap_t_a, overlap_t_b)
+	candidate["local_minimum_index"] = 0
+	candidate["seed_sample_count"] = fractions.size()
+	return {
+		"valid": true,
+		"has_pair": true,
+		"status": "closest_pair",
+		"relationship": "parallel_or_near_parallel",
+		"candidate_type": "bounded_offset_curve_tangent_closest_pair",
+		"is_actual_intersection": false,
+		"is_coincident_interval": false,
+		"span_index": span_index,
+		"t": selected_t,
+		"lateral_offset_m": lateral_offset_m,
+		"tangent_station_m": float(candidate["tangent_station_m"]),
+		"curve_position": candidate["curve_position"],
+		"tangent_position": candidate["tangent_position"],
+		"midpoint_3d": candidate["midpoint_3d"],
+		"horizontal_separation_m": float(candidate["horizontal_separation_m"]),
+		"vertical_separation_m": float(candidate["vertical_separation_m"]),
+		"elevation_compatible": bool(candidate["elevation_compatible"]),
+		"is_grade_separated": bool(candidate["is_grade_separated"]),
+		"distance_from_search_center_m": float(candidate["distance_from_search_center_m"]),
+		"local_minima": [candidate.duplicate(true)],
+		"local_minimum_count": 1,
+		"local_minimum_seed_count": 1,
+		"local_minimum_component_count": 1,
+		"sample_count": fractions.size(),
+		"valid_sample_count": fractions.size(),
+		"search_radius_m": max_search_radius_m,
+		"curve_t_min": curve_t_min,
+		"curve_t_max": curve_t_max,
+		"tangent_station_min_m": float(clipped_line["min_station_m"]),
+		"tangent_station_max_m": float(clipped_line["max_station_m"]),
+		"curve_id": options.get("curve_id", "offset_curve"),
+		"tangent_id": prepared_line["id"],
+		"selection_method": "centre_projection_on_shared_parallel_station_interval",
+	}
+
+
+static func _parameter_at_offset_curve_line_station(
+		curve: Curve3D,
+		span_index: int,
+		lateral_offset_m: float,
+		parameter_min: float,
+		parameter_max: float,
+		prepared_line: Dictionary,
+		target_station: float) -> float:
+	var origin_xz: Vector2 = _to_xz(prepared_line["origin"])
+	var axis: Vector2 = prepared_line["direction_xz"]
+	var start_evaluation: Dictionary = OffsetGeometry.evaluate(
+		curve, span_index, parameter_min, lateral_offset_m)
+	var end_evaluation: Dictionary = OffsetGeometry.evaluate(
+		curve, span_index, parameter_max, lateral_offset_m)
+	if not bool(start_evaluation.get("valid", false)) or not bool(end_evaluation.get("valid", false)):
+		return parameter_min
+	var start_station: float = (_to_xz(start_evaluation["position"]) - origin_xz).dot(axis)
+	var end_station: float = (_to_xz(end_evaluation["position"]) - origin_xz).dot(axis)
+	var increasing: bool = end_station >= start_station
+	var low: float = parameter_min
+	var high: float = parameter_max
+	for _iteration in range(48):
+		var middle: float = (low + high) * 0.5
+		var evaluation: Dictionary = OffsetGeometry.evaluate(
+			curve, span_index, middle, lateral_offset_m)
+		if not bool(evaluation.get("valid", false)):
+			break
+		var station: float = (_to_xz(evaluation["position"]) - origin_xz).dot(axis)
+		if increasing:
+			if station < target_station:
+				low = middle
+			else:
+				high = middle
+		else:
+			if station > target_station:
+				low = middle
+			else:
+				high = middle
+	return (low + high) * 0.5
 
 static func _make_offset_curve_line_candidate(
 		curve: Curve3D,
