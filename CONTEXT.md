@@ -65,7 +65,7 @@ Levels are saved as JSON in `user://levels/`:
 
 ## 7. Current Implementation State
 
-- **Junction Geometry Rebuild (incremental, calculation-only foundation):** Steps 1–3 and Step 4A–4B3 have been runtime-tested and verified by the user. Step 5A (bounded tangent/tangent intersections and finite closest-pair solver) is implemented and awaiting user runtime verification. The new calculation classes are not yet connected to live road placement, snapping, or rendering. See `docs/junction_geometry_rebuild_plan.md` for the implementation sequence and current verification state.
+- **Junction Geometry Rebuild (incremental, calculation-only foundation):** Steps 1–3 and Step 4A–4B3 have been runtime-tested and verified by the user. Step 5A (bounded tangent/tangent intersections and finite closest-pair solver) has also passed user runtime tests. Step 5B (bounded mathematical offset-curve/tangent intersections) is prepared and awaiting user runtime verification. These calculation classes are not connected to live road placement, snapping, or rendering. See `docs/junction_geometry_rebuild_plan.md` for the implementation sequence and current verification state.
 
 - **Working**:
   - Road drawing (straight), snapping, T-junctions on straight segments, junction meshes.

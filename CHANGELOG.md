@@ -1,3 +1,16 @@
+## 2026-12-12 — Junction Geometry Rebuild — Step 5B (Bounded offset-curve/tangent intersections)
+**Commit:** pending user verification
+**Files:** `scripts/core/bounded_geometry_intersections.gd`, `scripts/tests/bounded_offset_curve_intersections_test.gd`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `CONTEXT.md`
+**Why:** Add the first solver that intersects the project's mathematical lane-offset functions with finite tangent continuations, without relying on sampled render polylines.
+**What:**
+- Added bounded offset-curve/tangent intersection for one source cubic Bezier span, using the Step 1 `OffsetCurveGeometry` evaluator and the Step 5A finite tangent-path contract.
+- Added parameter-interval sampling and numerical root refinement for ordinary crossings, stationary-point refinement for tangential contacts, and stationary-point interval splitting to detect two close roots within one coarse interval.
+- Returns all distinct accepted candidates ordered by source parameter, retaining curve span/parameter, lateral offset, tangent station, source/tangent 3D positions, horizontal residual, search-centre distance, vertical separation, and rejection diagnostics.
+- Enforces source parameter limits, finite tangent station limits, junction search radius, residual tolerance, and duplicate-root tolerance. Collinear/coincident intervals are distinguished from isolated intersections and checked against finite tangent/search bounds.
+- Added standalone tests for straight/curved offsets, multiple intersections, close roots, tangency without sign change, near misses both between and exactly on coarse samples, finite bounds, endpoint hits, elevation, parallel non-intersection, coincident overlap/disjointness, and invalid inputs.
+- Tightened root acceptance so the 1 mm residual tolerance only validates a refined result; it cannot promote a sub-millimetre near miss at a sampled stationary point or curve endpoint into an intersection.
+**Tested:** Patch application and independent numerical spot-checks only; Godot runtime tests and in-editor checks are pending user verification. No live road-building or rendering integration is included, so no in-editor geometry test is required.
+
 ## 2026-12-12 — Junction Geometry Rebuild — Step 5A (Bounded tangent intersections)
 **Commit:** pending user verification
 **Files:** `scripts/core/bounded_geometry_intersections.gd`, `scripts/tests/bounded_geometry_intersections_test.gd`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `CONTEXT.md`
@@ -8,7 +21,7 @@
 - Preserved both 3D path positions and reported vertical separation/elevation compatibility separately from horizontal intersection.
 - Added a bounded closest-pair query for parallel, near-parallel, collinear, and non-intersecting finite paths. Parallel tie cases prefer the pair nearest the search centre.
 - Kept actual intersections distinct from closest-pair fallbacks.
-**Tested:** Patch application and independent numerical checks only; Godot runtime tests remain pending user verification. No live road-building or rendering integration is included, so no in-editor geometry test is required yet.
+**Tested:** The user confirmed the new test and regression suite pass on Godot 4.7.2. No live road-building or rendering integration is included, so no in-editor geometry test was required.
 
 ## 2026-12-11 — Junction Geometry Rebuild — Step 4B2 (Physical footprint overlap)
 **Commit:** pending user verification

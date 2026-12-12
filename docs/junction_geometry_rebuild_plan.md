@@ -1,8 +1,8 @@
 # Junction Geometry Rebuild — Planning and Implementation Specification
 
-**Status:** Steps 1–3 and Step 4A–4B3 are user-verified. Step 5A (bounded tangent/tangent intersections and closest pairs) is implemented and prepared for user verification.
-**Source snapshot used for this plan:** uploaded project snapshot `b06bae647b32a17cc2971dc1306e1ff5b92ef12e`, reconstructed with the Phase 4C and Phase 4D patches discussed in the previous build sessions.
-**Important:** This is a design and execution plan, not a claim that the proposed geometry has already been implemented or runtime-tested.
+**Status:** Steps 1–3, Step 4A–4B3, and Step 5A are user-verified. Step 5B (bounded offset-curve/tangent intersections) is implemented in isolation and awaiting user runtime verification.
+**Source snapshot used for this implementation sequence:** uploaded project snapshot `c4b1f674a66a06d415170d35e55769a2ec7b3211`, incrementally reconstructed through the user's verified Step 5A state.
+**Important:** The plan describes the overall target architecture. Steps marked as prepared are not yet accepted until their user-side tests pass; calculation-only steps are not connected to live road building until explicitly stated.
 
 ## 1. Objective
 
@@ -338,18 +338,24 @@ Add fixed tests for crossings, near misses, physical overlap, grade separation, 
 Build and validate the solvers independently before enumerating lane pairs or connecting them to junction construction.
 
 #### Step 5A — Bounded tangent/tangent intersections and closest pairs
-- [Implementation prepared] Implement a finite line/tangent input contract: origin, 3D direction (its XZ projection defines horizontal station), and signed minimum/maximum horizontal stations.
-- [Implementation prepared] Solve the unique intersection of two non-parallel tangent paths, accepting it only when both stations are within their finite path bounds and the point is within the configured junction search radius.
-- [Implementation prepared] Preserve both 3D positions/heights at a projected XZ intersection and report vertical separation/elevation compatibility separately from the horizontal intersection result.
-- [Implementation prepared] Treat parallel and collinear paths as having no unique intersection. Provide a separate bounded closest-pair query that retains two points and their separation rather than fabricating an intersection.
-- [Implementation prepared] For the continuum of equally close pairs between parallel paths, choose the pair nearest the logical junction search centre.
-- [Implementation prepared] Add standalone tests for intersecting, finite-bound rejection, search-radius rejection, parallel/near-parallel, collinear, reversed direction, sloped paths, vertical separation, and invalid inputs.
-- This step is calculation-only. No curve, road, graph, placement, lane, or junction code is modified. Godot runtime verification is still pending.
+- [x] Implemented a finite line/tangent input contract: origin, 3D direction (its XZ projection defines horizontal station), and signed minimum/maximum horizontal stations.
+- [x] Solve the unique intersection of two non-parallel tangent paths, accepting it only when both stations are within their finite path bounds and the point is within the configured junction search radius.
+- [x] Preserve both 3D path positions/heights at a projected XZ intersection and report vertical separation/elevation compatibility separately from the horizontal intersection.
+- [x] Treat parallel and collinear paths as having no unique intersection. Provide a separate bounded closest-pair query that retains two points and their separation rather than fabricating an intersection.
+- [x] For the continuum of equally close pairs between parallel paths, choose the pair nearest the logical junction search centre.
+- [x] Standalone tests passed for intersecting, finite-bound rejection, search-radius rejection, parallel/near-parallel, collinear, reversed direction, sloped paths, vertical separation, and invalid inputs.
+- This step is calculation-only. No curve, road, graph, placement, lane, or junction code is modified. Runtime tests were confirmed by the user on Godot 4.7.2.
 
 #### Step 5B — Bounded offset-curve/tangent intersections
-- Intersect one mathematical offset-curve span or virtual-chain offset path with a finite tangent continuation.
-- Use bounded interval subdivision and numerical refinement against the true offset evaluator; retain source span/parameter and path station.
-- Return all distinct valid intersections, with residual and elevation diagnostics.
+- [Implementation prepared] Intersect one cubic mathematical offset-curve span with a finite tangent continuation, using the same finite tangent dictionary and XZ horizontal-station convention as Step 5A.
+- [Implementation prepared] Sample a bounded parameter interval, refine sign-changing roots against the true `OffsetCurveGeometry.evaluate()` function, and use stationary-point refinement to find tangent contacts that do not change sign.
+- [Implementation prepared] Split a coarse interval at a detected stationary point so two close crossings inside one sample interval are not missed merely because the interval endpoints have the same sign.
+- [Implementation prepared] Return all distinct accepted intersections ordered by source parameter, retaining span index, source parameter, lateral offset, tangent station, both 3D positions, horizontal residual, search-centre distance, and vertical-separation diagnostics.
+- [Implementation prepared] Enforce curve parameter bounds, finite tangent station bounds, maximum junction search radius, residual tolerance, and duplicate-root tolerance. Preserve rejected root diagnostics.
+- [Implementation prepared] Classify a curve/tangent coincident interval separately instead of emitting arbitrary sample points; verify that the coincident portions overlap the finite tangent and search disk before reporting bounded overlap.
+- [Implementation prepared] Add tests for straight and curved offsets, three intersections, two close roots within one coarse interval, an even-multiplicity tangent contact, sub-millimetre near-misses both between samples and exactly on a sampled stationary point (including attempts to loosen sampled-root tolerance), near-parallel paths with no sampled false roots, curve/tangent bound rejection, search-radius rejection, endpoint roots, elevation diagnostics, parallel non-intersection, coincident overlap/disjointness, and invalid inputs.
+- The current API evaluates one source Bezier span per call. A virtual road path is handled by invoking it for each compatible source span and aggregating/de-duplicating results in a later step; this method does not modify any source curve or graph topology.
+- This step is calculation-only. No live lane, road, graph, placement, junction, or rendering code is modified. Godot runtime and editor verification are pending user testing; no in-editor geometry check is required for this standalone solver.
 
 #### Step 5C — Bounded offset-curve/offset-curve intersections
 - Use coarse bounded interval subdivision to generate parameter-pair candidates, then refine against both true offset evaluators.
