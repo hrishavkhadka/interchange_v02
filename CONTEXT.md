@@ -38,6 +38,7 @@ The game focuses exclusively on the traffic management and road-building aspects
 | `docs/decisions.md`    | Non-obvious design choices with rationale | Before proposing a change to an existing decision |
 | `docs/pitfalls.md`     | Known bugs and traps with cause + fix     | Before editing the affected area                  |
 | `docs/step5d2_curve_tangent_closest_pair.md` | Step 5D2 API, algorithm, test coverage, and limitations | Before using or extending curve/tangent closest pairs |
+| `docs/DEVELOPMENT_WORKFLOW.md` | Local paths, Git branch/patch workflow, test commands, and chat handoff | Every new ChatGPT conversation or when preparing a patch |
 
 ## 5. Architecture Summary
 
@@ -66,7 +67,7 @@ Levels are saved as JSON in `user://levels/`:
 
 ## 7. Current Implementation State
 
-- **Junction Geometry Rebuild (incremental, calculation-only foundation):** Steps 1–3, Step 4A–4B3, and Steps 5A–5D2 have passed user runtime tests on Godot 4.7.2. Step 5 now includes bounded tangent/tangent, offset-curve/tangent, offset-curve/offset-curve intersections, and closest-pair fallbacks for curve/curve and curve/tangent cases. The implementations remain one cubic span per curve per call; `VirtualRoadPath` span enumeration and result aggregation are not implemented. These calculation classes are not connected to live road placement, snapping, junction boundaries, or rendering. Step 6 lane-pair enumeration is next. See `docs/junction_geometry_rebuild_plan.md` for the implementation sequence and verification state.
+- **Junction Geometry Rebuild (incremental, calculation-only foundation):** Steps 1–3, Step 4A–4B3, and Steps 5A–5D2 have passed user runtime tests on Godot 4.7.2. Step 6A (lane-pair enumeration), Step 6B-A (source-preserving lane-span/tangent geometry), and Step 6B-B (bounded solver orchestration) have also passed user tests and were committed/pushed on `junction-geometry-step6`. Step 6C adds read-only candidate consolidation and validation; its runtime verification is pending. Candidates retain lane-pair provenance, and grade-separated projected interactions remain separately classified. No Step 6 calculation is connected to live road placement, snapping, boundary selection, connectors, or rendering. See `docs/junction_geometry_rebuild_plan.md` and `docs/DEVELOPMENT_WORKFLOW.md` for the implementation sequence and working conventions.
 
 - **Working**:
   - Road drawing (straight), snapping, T-junctions on straight segments, junction meshes.

@@ -1,3 +1,15 @@
+## 2026-12-14 — Junction Geometry Rebuild — Step 6C (Candidate consolidation and validation)
+**Commit:** pending user tests and commit
+**Files:** `scripts/core/junction_lane_candidate_consolidator.gd`, `scripts/tests/junction_lane_candidate_consolidator_test.gd`, `docs/junction_lane_candidate_consolidation_step6c.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `CONTEXT.md`, `CHANGELOG.md`
+**Why:** Validate the Step 6B candidate set and organize it across physical approach pairs without losing lane-pair-specific geometry or grade-separation information.
+**What:**
+- Added a read-only consolidator that checks candidate identity, lane/approach source ownership, movement roles, source span/tangent references, finite 3D positions, search-radius bounds, separation metrics, candidate-kind semantics, and elevation classification.
+- Grouped accepted candidates by ordered incoming/outgoing approach pair while retaining every candidate and its lane-pair/geometry-pair provenance. Different lane pairs and repeated path visits are not spatially collapsed.
+- Kept projected grade-separated intersections and coincident intervals in the diagnostic set with an explicit grade-separated classification; they are not treated as elevation-compatible.
+- Added tests for grouping, preserved same-position candidates from different lane pairs, grade-separated projected coincidence, malformed provenance, search-bound rejection, metric mismatch, duplicate IDs, and direct compatibility with Step 6B-B evaluator output.
+- Updated the rebuild plan, architecture, context handoff, and included `docs/DEVELOPMENT_WORKFLOW.md` in the patch.
+**Tested:** Patch application and static diff checks only. Godot 4.7.2 runtime tests are pending user verification. This increment is read-only; no in-editor check is required.
+
 ## 2026-12-12 — Junction Geometry Rebuild — Step 5D2 (Bounded curve/tangent closest pairs)
 **Commit:** pending user commit
 **Files:** `scripts/core/bounded_geometry_intersections.gd`, `scripts/tests/bounded_offset_curve_tangent_closest_pair_test.gd`, `docs/step5d2_curve_tangent_closest_pair.md`, `docs/step5d_curve_curve_closest_pair.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `CONTEXT.md`, `CHANGELOG.md`

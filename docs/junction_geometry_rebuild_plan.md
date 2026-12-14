@@ -1,6 +1,6 @@
 # Junction Geometry Rebuild — Planning and Implementation Specification
 
-**Status:** Steps 1–3, Step 4A–4B3, and Steps 5A–5D2 are user-verified on Godot 4.7.2. Step 5 is complete as an isolated calculation foundation; it is not connected to live road/junction construction. Step 6 (lane-pair enumeration) is the next planned implementation step.
+**Status:** Steps 1–3, Step 4A–4B3, and Steps 5A–5D2 are user-verified on Godot 4.7.2. Step 6A, 6B-A, and 6B-B are also user-verified and committed/pushed on the Step 6 development branch. Step 6C candidate consolidation/validation is the current implementation increment. All Step 6 work remains read-only and calculation-only; boundary selection is Step 7.
 **Source snapshot used for this implementation sequence:** uploaded project snapshot `c4b1f674a66a06d415170d35e55769a2ec7b3211`, incrementally reconstructed with the user-verified Step 5D1 parallel-continuum fix and the Step 5D2A/5D2B patches.
 **Important:** The plan describes the overall target architecture. A checked `[x]` item has passed its stated verification gate. Calculation-only steps are not connected to live road building until explicitly stated.
 
@@ -167,7 +167,7 @@ Every candidate must pass:
 
 - parameter/extension bounds;
 - geometric residual tolerance;
-- elevation compatibility;
+- elevation classification (grade-separated projected candidates remain diagnostic records and are never eligible as same-level connections);
 - maximum junction extent;
 - approach ownership checks.
 
@@ -393,41 +393,49 @@ Build and validate the solvers independently before enumerating lane pairs or co
 - The implementation evaluates one source cubic span per call. `VirtualRoadPath` span enumeration and cross-span result aggregation remain outside Step 5D2 and must be implemented before a caller can treat this API as a whole-road query.
 - This is calculation-only. No road, lane, graph, placement, junction, snapping, or rendering integration is changed. The user confirmed the Step 5D2 and Step 5 regression tests pass on Godot 4.7.2; no in-editor geometry check is required.
 
-Only after 5A–5D pass independently should Step 6 enumerate all incoming/outgoing lane pairs across distinct approaches.
+Only after 5A–5D pass independently should Step 6 enumerate incoming/outgoing lane pairs across distinct approaches, evaluate their bounded geometry, and validate the resulting candidate set.
 
-### Step 6 — Boundary candidate selection and setback
+### Step 6 — Lane-pair candidate generation and validation
+
+- **6A — Lane-pair enumeration:** enumerate every incoming/outgoing lane pair across distinct physical approaches. Preserve lane, approach, segment, direction, and pair identity.
+- **6B-A — Lane-path geometry primitives:** enumerate source-preserving Bezier spans across virtual approaches and create finite inward junction-port tangents.
+- **6B-B — Bounded geometry evaluation:** invoke the Step 5 intersection and closest-pair solvers for every curve/curve, curve/tangent, tangent/curve, and tangent/tangent combination. Preserve all returned candidate provenance.
+- **6C — Candidate consolidation and validation:** verify candidate identities, source ownership, finite positions, search bounds, separation metrics, candidate-kind semantics, and elevation classification. Group records by ordered approach pair while retaining every lane-pair-specific candidate. Do not spatially merge different lane pairs or repeated visits solely because they share an XZ position.
+- Keep this entire stage read-only. It must not select boundaries, calculate setbacks, modify road topology, construct connectors, or render junction geometry.
+
+### Step 7 — Boundary candidate selection and setback
 
 - Implement the exact per-approach “furthest inside; otherwise closest to physical edge by tangent projection” rule.
 - Add the fixed outward setback along the virtual approach chain.
 - Render all candidate points, selected candidate, station, setback vector, and final cross-section in a debug overlay.
 - Do not build the final patch until selected stations pass the geometric test matrix.
 
-### Step 7 — Junction perimeter and patch triangulation
+### Step 8 — Junction perimeter and patch triangulation
 
 - Replace the convex-hull fan as the authoritative patch outline.
 - Build and validate perimeter geometry from boundary cross-sections.
 - Test T, cross, acute, obtuse, offset straight-through, concave/compound, and nearby separate junction cases.
 
-### Step 8 — Lane connector geometry
+### Step 9 — Lane connector geometry
 
 - Generate connectors from the verified boundary lane endpoints and mathematical tangents.
 - Tune independent handles/curvature constraints and ensure no loops or lane-order violations.
 - Preserve the existing lane-arc selection/approval logic initially.
 
-### Step 9 — Waypoint materialization/absorption
+### Step 10 — Waypoint materialization/absorption
 
 - Implement only where accepted boundary stations consume waypoints.
 - Preserve exact curve geometry and update topology atomically.
 - Test rollback on validation failure.
 
-### Step 10 — Snapping, short-arm placement, cache/performance integration
+### Step 11 — Snapping, short-arm placement, cache/performance integration
 
 - Integrate offset paths and connector paths as snap targets.
 - Finalize node/lane/region priority and 3D junction attachment volume.
 - Align preview and commit-time validation.
 - Add targeted cache invalidation and benchmark many-road/many-junction scenes.
 
-### Step 11 — Regression, save/load, and final documentation
+### Step 12 — Regression, save/load, and final documentation
 
 - Run the complete regression matrix, update `CHANGELOG.md`, `CONTEXT.md`, `docs/architecture.md`, `docs/decisions.md`, and `docs/pitfalls.md` as applicable.
 - Commit only after parser, math, visual, editing, and save/load checks pass.
@@ -479,4 +487,4 @@ For every implementation step:
 6. Do not proceed to the next step until the user confirms the current test gate.
 7. Create a Git commit only after the step passes. Keep each milestone independently revertible.
 
-The next implementation checkpoint is Step 6: enumerate compatible incoming/outgoing lane pairs across distinct approaches using the independently tested Step 5 intersection and closest-pair primitives. Do not connect these calculations to junction-boundary construction or live placement until Step 6 and the subsequent boundary-selection gates pass.
+The next implementation checkpoint is Step 6C: consolidate and validate all Step 6B candidates across lane pairs, preserving lane/approach/span provenance and grade-separation classification. Do not connect these calculations to junction-boundary construction or live placement until Step 6C and the subsequent Step 7 boundary-selection gates pass.
