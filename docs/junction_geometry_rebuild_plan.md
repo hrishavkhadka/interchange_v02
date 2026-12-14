@@ -1,6 +1,6 @@
 # Junction Geometry Rebuild — Planning and Implementation Specification
 
-**Status:** Steps 1–3, Step 4A–4B3, and Steps 5A–5D2 are user-verified on Godot 4.7.2. Step 6A, 6B-A, and 6B-B are also user-verified and committed/pushed on the Step 6 development branch. Step 6C candidate consolidation/validation is the current implementation increment. All Step 6 work remains read-only and calculation-only; boundary selection is Step 7.
+**Status:** Steps 1–3, Step 4A–4B3, Steps 5A–5D2, and Steps 6A–6C are user-verified on Godot 4.7.2. Step 6 is committed and pushed. Step 7A (centreline projection and reference-candidate selection) is the current implementation increment. Step 6 remains read-only; Step 7A begins read-only boundary calculation without applying setbacks or modifying roads. Its tests cover both straight and genuinely curved centreline projection.
 **Source snapshot used for this implementation sequence:** uploaded project snapshot `c4b1f674a66a06d415170d35e55769a2ec7b3211`, incrementally reconstructed with the user-verified Step 5D1 parallel-continuum fix and the Step 5D2A/5D2B patches.
 **Important:** The plan describes the overall target architecture. A checked `[x]` item has passed its stated verification gate. Calculation-only steps are not connected to live road building until explicitly stated.
 
@@ -405,10 +405,11 @@ Only after 5A–5D pass independently should Step 6 enumerate incoming/outgoing 
 
 ### Step 7 — Boundary candidate selection and setback
 
-- Implement the exact per-approach “furthest inside; otherwise closest to physical edge by tangent projection” rule.
-- Add the fixed outward setback along the virtual approach chain.
-- Render all candidate points, selected candidate, station, setback vector, and final cross-section in a debug overlay.
-- Do not build the final patch until selected stations pass the geometric test matrix.
+- **7A — Centreline projection and reference selection:** project each lane-pair candidate side onto its own physical approach centreline/path. Preserve the original candidate point and perpendicular/lateral residual. Per approach, choose the valid elevation-compatible candidate furthest inside the physical port segment; if none lies inside, choose the one nearest the physical segment interval, breaking ties by smaller perpendicular residual. Keep intersection, coincident-interval, and closest-approach kinds distinct.
+- **7B — Continuous-chain setback:** from the selected reference station, move outward from the junction into the road by configurable setback `D` along the virtual approach chain. Handle the finite inward tangent for negative stations and cross compatible waypoint segments without flattening/re-fitting curves.
+- **7C — Boundary cross-section calculation:** evaluate the centreline and lane/road edges at each accepted setback station, using the local tangent, grade, and road width. Validate station limits, remaining road length, adjacent-junction clearance, and maximum junction extent.
+- **7D — Debug visualization and geometric acceptance:** render candidate side points, projected centreline points, rejected candidates/reasons, selected reference, reference station, setback vector, final station, and cross-section. Do not build the final patch until selected stations pass the geometric test matrix.
+- Grade-separated candidates remain diagnostic data and cannot become at-grade boundary references. This stage stays read-only until a later integration step explicitly materializes accepted geometry.
 
 ### Step 8 — Junction perimeter and patch triangulation
 
@@ -487,4 +488,4 @@ For every implementation step:
 6. Do not proceed to the next step until the user confirms the current test gate.
 7. Create a Git commit only after the step passes. Keep each milestone independently revertible.
 
-The next implementation checkpoint is Step 6C: consolidate and validate all Step 6B candidates across lane pairs, preserving lane/approach/span provenance and grade-separation classification. Do not connect these calculations to junction-boundary construction or live placement until Step 6C and the subsequent Step 7 boundary-selection gates pass.
+The next implementation checkpoint is Step 7A: project each elevation-compatible candidate side onto its own approach centreline and select one reference candidate per physical approach using the prescribed inside/interval rule. Do not apply setback, construct boundary cross-sections, or connect these calculations to live placement until the 7A selection tests pass.

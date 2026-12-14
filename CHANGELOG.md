@@ -1,5 +1,17 @@
-## 2026-12-14 — Junction Geometry Rebuild — Step 6C (Candidate consolidation and validation)
+## 2026-12-14 — Junction Geometry Rebuild — Step 7A (Centreline projection and reference selection)
 **Commit:** pending user tests and commit
+**Files:** `scripts/core/junction_boundary_candidate_selector.gd`, `scripts/tests/junction_boundary_candidate_selector_test.gd`, `docs/junction_boundary_candidate_selection_step7a.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `CONTEXT.md`, `CHANGELOG.md`
+**Why:** Establish the prescribed per-approach reference-candidate selection before applying setback or constructing boundary cross-sections.
+**What:**
+- Added a read-only selector that independently projects each incoming/outgoing candidate side onto its own physical approach centreline. Offset-curve candidates use their source centreline Bezier span; finite port-tangent candidates use the approach's centreline outward tangent.
+- Converted projections to continuous virtual-path station, preserving reversed native traversal, waypoint-chain stationing, the original candidate point, and lateral/perpendicular/elevation residuals.
+- Applied the plan's exact rule: choose the furthest-inside candidate when any candidate lies in the physical port segment; otherwise choose the candidate nearest the physical segment interval, breaking ties by smaller perpendicular residual. Deterministic final ties prefer intersection, coincident interval, closest approach, then candidate ID.
+- Only elevation-compatible candidates can be selected. Grade-separated candidates remain diagnostic; candidate kinds and lane-pair provenance remain distinct.
+- Added tests for inside/outside selection, residual ties, tangent continuation, reversed traversal, waypoint-chain mapping, curved-centreline projection, grade-separated diagnostic passthrough, provenance, malformed candidate accounting, and invalid/empty inputs. Updated the plan, architecture, workflow handoff, and context.
+**Tested:** Patch application and static diff checks only. Godot 4.7.2 runtime verification is pending user testing. This increment is read-only; no in-editor check is required.
+
+## 2026-12-14 — Junction Geometry Rebuild — Step 6C (Candidate consolidation and validation)
+**Commit:** user confirmed tests passed and changes were committed/pushed on the Step 6 development branch
 **Files:** `scripts/core/junction_lane_candidate_consolidator.gd`, `scripts/tests/junction_lane_candidate_consolidator_test.gd`, `docs/junction_lane_candidate_consolidation_step6c.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `CONTEXT.md`, `CHANGELOG.md`
 **Why:** Validate the Step 6B candidate set and organize it across physical approach pairs without losing lane-pair-specific geometry or grade-separation information.
 **What:**
@@ -8,7 +20,7 @@
 - Kept projected grade-separated intersections and coincident intervals in the diagnostic set with an explicit grade-separated classification; they are not treated as elevation-compatible.
 - Added tests for grouping, preserved same-position candidates from different lane pairs, grade-separated projected coincidence, malformed provenance, search-bound rejection, metric mismatch, duplicate IDs, and direct compatibility with Step 6B-B evaluator output.
 - Updated the rebuild plan, architecture, context handoff, and included `docs/DEVELOPMENT_WORKFLOW.md` in the patch.
-**Tested:** Patch application and static diff checks only. Godot 4.7.2 runtime tests are pending user verification. This increment is read-only; no in-editor check is required.
+**Tested:** User confirmed all Step 6C tests passed after correcting the same-position candidate test fixture. The increment is read-only; no in-editor check was required.
 
 ## 2026-12-12 — Junction Geometry Rebuild — Step 5D2 (Bounded curve/tangent closest pairs)
 **Commit:** pending user commit

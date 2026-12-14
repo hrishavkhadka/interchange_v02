@@ -29,8 +29,9 @@ Run Git and Godot commands from the project root unless a command explicitly say
 ### Branch strategy
 
 - Do **not** create a new branch for every small implementation step.
-- Use one development branch for a larger sequential phase. The current development line was created as `junction-geometry-step6`.
+- Use one development branch for a larger sequential phase, not one branch per substep.
 - Keep `main` as the stable integration branch.
+- Step 6 is complete and user-reported as committed and pushed on `junction-geometry-step6`. Before starting Step 7, verify the actual branch/HEAD and merge the completed Step 6 branch into `main` with a fast-forward where possible. Then create one `junction-geometry-step7` branch from updated `main`.
 - Make a separate, descriptive commit after each implementation increment has passed its tests.
 - Push those commits to the same development branch.
 - Merge the development branch into `main` when the larger phase is complete and ready to integrate.
@@ -44,7 +45,7 @@ git branch --show-current
 git log --oneline --graph --decorate -15
 ```
 
-At the time of the latest handoff, `junction-geometry-step6` is the expected working branch. Confirm this locally before applying a patch. The last supplied Git graph showed `main` and `origin/main` at `e735a08` (Step 5D2); Step 6 work was subsequently committed and pushed on the Step 6 development branch. Do not assume the current Step 6 HEAD hash from this document.
+The actual Step 6 and Step 7 branch names/HEAD hashes must be confirmed locally. Do not assume that `main` contains Step 6 until the user has merged it. Recommended Step 7 branch: `junction-geometry-step7`, created once from the fully integrated Step 6 state. Do not create another branch for 7A, 7B, or later substeps.
 
 ### Standard commit point
 
@@ -105,7 +106,7 @@ For each increment:
 
 For isolated, read-only geometry calculations, an in-editor check is generally **not** required. If a change starts affecting road placement, junction construction, snapping, meshes, rendering, or interactive editor behaviour, explicitly identify the necessary in-editor checks.
 
-### Current Step 6 test scripts
+### Step 6 regression test scripts
 
 **Step 6A — lane-pair enumeration**
 
@@ -139,6 +140,17 @@ godot --headless --path . --script res://scripts/tests/junction_interaction_dete
 godot --headless --path . --script res://scripts/tests/offset_curve_geometry_test.gd
 ```
 
+
+### Current Step 7A test script
+
+**Step 7A — centreline projection and reference-candidate selection**
+
+```powershell
+godot --headless --path . --script res://scripts/tests/junction_boundary_candidate_selector_test.gd
+```
+
+Step 7A is read-only. It includes a curved-centreline projection regression in addition to straight, reversed, waypoint-chain, tangent, grade-separation, and invalid-input cases. No in-editor check is required. Later Step 7 increments that add boundary cross-sections or overlays will require explicit visual checks.
+
 ### Step 5 geometry regression suite
 
 Run these when changes touch the bounded geometry solvers or their orchestration:
@@ -162,7 +174,7 @@ Step 5A and 5B share the `bounded_offset_curve_intersections_test.gd` test file.
 - Use the existing `OffsetCurveGeometry` evaluator and bounded Step 5 solvers rather than approximating mathematical offset geometry with render samples.
 - Be careful with reversed virtual-road traversal: native curve direction and native signed lateral offset are not the same as path-oriented left/right metadata. Do not change offset signs without tracing the evaluator's convention.
 - Keep intersections, closest approaches, and coincident intervals semantically distinct. Preserve horizontal and vertical separation independently; do not collapse grade-separated geometry into a 2D coincidence.
-- Do not start junction-boundary selection, setback, connector construction, or mesh generation until the prerequisite candidate data is tested and reliable.
+- Keep each boundary stage separate: Step 7A selects reference candidates only; do not apply setback or construct cross-sections until the selected references are tested. Keep mesh, connector, and road-graph changes in later stages.
 - Prefer complete individual functions with exact file locations for small changes; use patches when changes span multiple functions/files.
 - Be transparent about whether Godot was actually run. Patch application and `git diff --check` are not substitutes for runtime tests.
 
@@ -177,21 +189,23 @@ Based on the user's latest reports:
 - **Step 5D2-C:** documentation closeout prepared; the user moved on to Step 6.
 - **Step 6A:** lane-pair enumeration; all tests passed, committed and pushed by the user.
 - **Step 6B-A:** lane-path geometry primitives; all tests passed and the user reported moving on.
-- **Step 6B-B:** lane-pair geometry evaluator; all tests passed and the user explicitly confirmed it was committed and pushed.
+- **Step 6B-B:** lane-pair geometry evaluator; all tests passed and committed/pushed by the user.
+- **Step 6C:** lane-candidate consolidation and validation; all tests passed (including the corrected fixture) and committed/pushed by the user.
+- **Step 7A:** centreline projection and reference-candidate selection; implementation/test patch pending user verification.
 
-Step 5 is the stable baseline on `main`; the Step 6 work is being developed on the single `junction-geometry-step6` branch. Verify actual local branch/HEAD before continuing.
+Step 6 is complete. Step 7 is the next implementation phase. Verify actual local branch/HEAD and decide whether to merge the completed Step 6 branch into `main` before creating the single Step 7 development branch. Do not create a new branch for every substep.
 
-### Latest implementation scope (Step 6B-B)
+### Latest implementation scope (Step 7A)
 
-The read-only lane-pair evaluator orchestrates the existing Step 5 solvers across incoming/outgoing lane span combinations and keeps candidate provenance. It does not yet select a final junction boundary, calculate final setbacks, construct lane connectors, or modify road geometry.
+`JunctionBoundaryCandidateSelector` consumes the Step 6A approach descriptors and Step 6C elevation-compatible candidate records. It projects each incoming/outgoing candidate side onto its own approach centreline, maps the result to continuous virtual-path station, and selects one reference per physical approach using the furthest-inside / nearest-physical-segment-interval rule. It preserves candidate kind, lane-pair provenance, and lateral/elevation residuals. It is read-only: no setback, cross-section, mesh, connector, or road-graph mutation is performed.
 
-The expected next work item from the preceding discussion is **Step 6C: consolidate and validate candidate results across lane pairs**, including candidate identity, duplicates at shared span boundaries, and repeated crossings. Before implementing it, reopen the current project plan and relevant source/docs from the fresh ZIP/current branch and confirm that this remains the intended next increment.
+The next work item is **Step 7B: chain-based setback placement**. Starting from the selected reference station, it will move outward into the road by a configurable setback along the continuous approach path, with explicit extent and remaining-road constraints. Boundary cross-sections and visual overlay follow in later increments.
 
 ## 7. Starting a new ChatGPT conversation
 
 Provide these items:
 
-1. A **fresh ZIP of the current project working tree** from the latest `junction-geometry-step6` HEAD. Include source, tests, and project documentation. The ZIP need not contain `.git` metadata if you also provide the Git status/log output below.
+1. A **fresh ZIP of the current project working tree** from the latest `junction-geometry-step7` HEAD (or the current development branch if its name differs). Include source, tests, and project documentation. The ZIP need not contain `.git` metadata if you also provide the Git status/log output below.
 2. This workflow handoff document.
 3. The output of:
 
@@ -205,7 +219,7 @@ Provide these items:
 
 Suggested opening message:
 
-> Continue the Godot interchange project from the uploaded current project ZIP and workflow handoff. We are using Godot 4.7.2. The project root is `D:\interchange_versions\interchange2\interchange_v02`, and Git patches go in `D:\interchange_versions\interchange2\git_patches`. Use the existing `junction-geometry-step6` development branch; do not create a branch for every substep. Step 6A, 6B-A, and 6B-B have passed tests and are committed/pushed. First inspect the current plan, source, tests, Git status/log, and this handoff. Continue with the next small, test-first increment; provide patch files and exact PowerShell commands, and tell me explicitly when to commit and push.
+> Continue the Godot interchange project from the uploaded current project ZIP and workflow handoff. We are using Godot 4.7.2. The project root is `D:\interchange_versions\interchange2\interchange_v02`, and Git patches go in `D:\interchange_versions\interchange2\git_patches`. Step 6A–6C are complete, tested, committed and pushed. Use one `junction-geometry-step7` development branch for the whole Step 7 phase; do not create a branch per substep. First inspect the current plan, source, tests, Git status/log, and this handoff. Continue with the next small, test-first increment; provide patch files and exact PowerShell commands, and tell me explicitly when to commit and push.
 
 ---
 
