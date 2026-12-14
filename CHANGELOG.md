@@ -1,3 +1,17 @@
+## 2026-12-14 — Junction Geometry Rebuild — Step 7B-B2 (Adjacent-junction boundary clearance)
+**Commit:** pending user verification
+**Files:** `scripts/core/junction_adjacent_boundary_clearance_validator.gd`, `scripts/tests/junction_adjacent_boundary_clearance_validator_test.gd`, `docs/junction_adjacent_boundary_clearance_step7b_b2.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `CONTEXT.md`, `CHANGELOG.md`
+**Why:** Complete the paired setback-constraint check that Step 7B-B1 deliberately deferred. A single junction's remaining path length is not the usable road gap between two adjacent junction boundaries.
+**What:**
+- Added read-only `JunctionAdjacentBoundaryClearanceValidator.validate_pair(...)`, accepting a Step 7B-A placement result plus its Step 6A enumeration snapshot for each of two distinct junction nodes.
+- Matches adjacent approaches only when their `VirtualRoadPath` objects terminate at the opposite junction and contain the same live source `RoadSegment` objects in exact reverse order/direction, with matching segment lengths and mirrored cumulative 3D stations.
+- Keeps parallel chains separate; spatially coincident but unrelated paths are never treated as the same continuous road. Ambiguous/asymmetric matches are rejected, non-adjacent paths are reported separately, and missing placements remain not evaluated.
+- Calculates signed usable length as `L - max(0, s_A) - max(0, s_B)`. Negative stations are on the inward tangent and consume no physical road-chain length. Reports overlap separately from non-negative usable length, and always rejects a negative gap even when the overlap is smaller than the 1 cm minimum-comparison tolerance.
+- Requires caller-supplied finite non-negative `minimum_adjacent_junction_clearance_m`; no project-wide threshold default is invented. The B2 result does not authorize cross-section construction.
+- Added tests for reversed path matching, threshold equality, short gaps, overlap, exact boundary touch, sub-tolerance overlap, negative stations, multi-waypoint chains, parallel chains, non-adjacent paths, mismatched source identity, missing placements, invalid snapshots/options, and read-only behaviour.
+- Updated the workflow handoff, architecture, rebuild plan, and current context.
+**Tested:** Patch application and static source review only. Godot 4.7.2 is not available in the patch-building environment; the user must run the focused test and listed regressions before this increment is considered complete. No in-editor check is required for this read-only calculation.
+
 ## 2026-12-14 — Junction Geometry Rebuild — Step 7B-B1 (Local setback constraints)
 **Commit:** pending user runtime tests and commit
 **Files:** `scripts/core/junction_boundary_setback_constraint_validator.gd`, `scripts/tests/junction_boundary_setback_constraint_validator_test.gd`, `docs/junction_boundary_setback_constraints_step7b_b1.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `CONTEXT.md`, `CHANGELOG.md`
