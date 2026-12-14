@@ -1,5 +1,18 @@
+## 2026-12-14 — Junction Geometry Rebuild — Step 7B-A (Chain-based setback station placement)
+**Commit:** pending user runtime tests and commit
+**Files:** `scripts/core/junction_boundary_setback_placer.gd`, `scripts/tests/junction_boundary_setback_placer_test.gd`, `docs/junction_boundary_setback_placement_step7b_a.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `CONTEXT.md`, `CHANGELOG.md`
+**Why:** Apply the initial configurable setback to the selected Step 7A reference station and evaluate it on the actual continuous approach geometry, including compatible waypoint chains.
+**What:**
+- Added a read-only placer that computes `boundary_station_m = reference_station_m + setback_distance_m`, with an initial 2.0 m default and a non-negative configurable override.
+- Evaluates negative stations on the finite inward tangent continuation and non-negative stations using `VirtualRoadPath.sample_at_distance()` with true 3D arc length. Setbacks can cross ordinary waypoints without modifying or absorbing them.
+- Validates matching Step 7A/Step 6A node, approach, physical segment, endpoint, port, tangent, and path-length snapshots.
+- Retains the selected candidate identity/kind and reports sampled position/tangent, source segment/span/parameter, crossed-waypoint count, remaining path length, and remaining first-segment length. Out-of-tangent and out-of-chain placements are rejected per approach.
+- Added focused tests for default/configurable setback, waypoint-chain crossing, reversed traversal, negative tangent stations, tangent-to-path transition, path-end rejection, sloped 3D stationing, missing reference, invalid inputs, identity mismatch, and read-only guarantees.
+- Updated the workflow handoff and included `docs/DEVELOPMENT_WORKFLOW.md` in the patch.
+**Tested:** Patch application and static diff checks only. Godot 4.7.2 runtime verification is pending user testing. This increment is read-only; no in-editor check is required. Maximum extent, minimum remaining-road, and adjacent-junction-separation policy checks remain Step 7B-B.
+
 ## 2026-12-14 — Junction Geometry Rebuild — Step 7A (Centreline projection and reference selection)
-**Commit:** pending user tests and commit
+**Commit:** user confirmed tests passed and changes were committed/pushed on `junction-geometry-step7`
 **Files:** `scripts/core/junction_boundary_candidate_selector.gd`, `scripts/tests/junction_boundary_candidate_selector_test.gd`, `docs/junction_boundary_candidate_selection_step7a.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `CONTEXT.md`, `CHANGELOG.md`
 **Why:** Establish the prescribed per-approach reference-candidate selection before applying setback or constructing boundary cross-sections.
 **What:**
@@ -8,7 +21,7 @@
 - Applied the plan's exact rule: choose the furthest-inside candidate when any candidate lies in the physical port segment; otherwise choose the candidate nearest the physical segment interval, breaking ties by smaller perpendicular residual. Deterministic final ties prefer intersection, coincident interval, closest approach, then candidate ID.
 - Only elevation-compatible candidates can be selected. Grade-separated candidates remain diagnostic; candidate kinds and lane-pair provenance remain distinct.
 - Added tests for inside/outside selection, residual ties, tangent continuation, reversed traversal, waypoint-chain mapping, curved-centreline projection, grade-separated diagnostic passthrough, provenance, malformed candidate accounting, and invalid/empty inputs. Updated the plan, architecture, workflow handoff, and context.
-**Tested:** Patch application and static diff checks only. Godot 4.7.2 runtime verification is pending user testing. This increment is read-only; no in-editor check is required.
+**Tested:** User confirmed the focused Step 7A test and dependency regressions passed on Godot 4.7.2; the changes were committed and pushed on `junction-geometry-step7`. No in-editor geometry check was required.
 
 ## 2026-12-14 — Junction Geometry Rebuild — Step 6C (Candidate consolidation and validation)
 **Commit:** user confirmed tests passed and changes were committed/pushed on the Step 6 development branch

@@ -1,6 +1,6 @@
 # Junction Geometry Rebuild — Planning and Implementation Specification
 
-**Status:** Steps 1–3, Step 4A–4B3, Steps 5A–5D2, and Steps 6A–6C are user-verified on Godot 4.7.2. Step 6 is committed and pushed. Step 7A (centreline projection and reference-candidate selection) is the current implementation increment. Step 6 remains read-only; Step 7A begins read-only boundary calculation without applying setbacks or modifying roads. Its tests cover both straight and genuinely curved centreline projection.
+**Status:** Steps 1–3, Step 4A–4B3, Steps 5A–5D2, and Steps 6A–6C are user-verified on Godot 4.7.2. Step 7A (centreline projection and reference-candidate selection) is user-verified, committed, and pushed. Step 7B-A (chain-based setback station placement) is the current implementation increment. Steps 6 and 7A–7B-A remain read-only; 7B-A evaluates a configurable setback station on the finite port tangent or the continuous virtual approach path, without constructing the final boundary cross-section or modifying roads.
 **Source snapshot used for this implementation sequence:** uploaded project snapshot `c4b1f674a66a06d415170d35e55769a2ec7b3211`, incrementally reconstructed with the user-verified Step 5D1 parallel-continuum fix and the Step 5D2A/5D2B patches.
 **Important:** The plan describes the overall target architecture. A checked `[x]` item has passed its stated verification gate. Calculation-only steps are not connected to live road building until explicitly stated.
 
@@ -489,3 +489,11 @@ For every implementation step:
 7. Create a Git commit only after the step passes. Keep each milestone independently revertible.
 
 The next implementation checkpoint is Step 7A: project each elevation-compatible candidate side onto its own approach centreline and select one reference candidate per physical approach using the prescribed inside/interval rule. Do not apply setback, construct boundary cross-sections, or connect these calculations to live placement until the 7A selection tests pass.
+
+### Step 7B-A implementation note — chain-based setback station placement
+
+`JunctionBoundarySetbackPlacer.place(selection_result, enumeration_result, options)` applies the configurable setback to the selected Step 7A reference station for each approach. The initial default is `D = 2.0 m`; callers may override it through `options.setback_distance_m`. The resulting station is `s_boundary = s_reference + D`, because positive station points outward from the junction and into the road.
+
+Negative resulting stations are evaluated on the finite inward tangent continuation. Non-negative stations are sampled from the original `VirtualRoadPath` using true 3D arc length, including across compatible ordinary waypoints. The result reports the sampled position/tangent, owning source segment and span, boundary station, consumed waypoint count, remaining path length, and remaining distance on the first physical segment. It is read-only and validates the Step 7A/Step 6A node and approach identity snapshots.
+
+This increment deliberately records extent/remaining-length diagnostics without selecting provisional thresholds. Step 7B-B will add explicit maximum-junction-extent and minimum-remaining-road constraints, followed by adjacent-junction separation validation. Final cross-section construction and visual overlays remain subsequent steps.
