@@ -155,7 +155,13 @@ godot --headless --path . --script res://scripts/tests/junction_boundary_candida
 godot --headless --path . --script res://scripts/tests/junction_boundary_setback_placer_test.gd
 ```
 
-Steps 7A and 7B-A are read-only calculation stages. They do not modify roads, nodes, junction meshes, or lane connectors, so no in-editor check is required. Later increments that construct final cross-sections, debug overlays, patches, or live road changes will require explicit visual/editor checks.
+**Step 7B-B1 — local extent and remaining-road constraints**
+
+```powershell
+godot --headless --path . --script res://scripts/tests/junction_boundary_setback_constraint_validator_test.gd
+```
+
+The B1 validator requires callers to supply `maximum_junction_extent_m` and `minimum_remaining_road_length_m`. The rebuild plan has not selected project-wide values, so do not invent or hard-code production defaults. B1 is read-only and checks each boundary station independently. It explicitly does not validate the usable section between two adjacent junction boundaries; that paired comparison is Step 7B-B2. Steps 7A through 7B-B1 do not modify roads, nodes, junction meshes, or lane connectors, so no in-editor check is required. Later increments that construct final cross-sections, debug overlays, patches, or live road changes will require explicit visual/editor checks.
 
 ### Step 5 geometry regression suite
 
@@ -180,7 +186,7 @@ Step 5A and 5B share the `bounded_offset_curve_intersections_test.gd` test file.
 - Use the existing `OffsetCurveGeometry` evaluator and bounded Step 5 solvers rather than approximating mathematical offset geometry with render samples.
 - Be careful with reversed virtual-road traversal: native curve direction and native signed lateral offset are not the same as path-oriented left/right metadata. Do not change offset signs without tracing the evaluator's convention.
 - Keep intersections, closest approaches, and coincident intervals semantically distinct. Preserve horizontal and vertical separation independently; do not collapse grade-separated geometry into a 2D coincidence.
-- Keep each boundary stage separate: Step 7A selects reference candidates; Step 7B-A applies and samples the setback station; Step 7B-B adds extent/remaining-road/separation constraints. Final cross-sections, overlays, meshes, connectors, and road-graph changes remain later stages.
+- Keep each boundary stage separate: Step 7A selects reference candidates; Step 7B-A applies and samples the setback station; Step 7B-B1 checks local extent/remaining-road limits; Step 7B-B2 checks paired adjacent-junction boundary clearance. Step 7C calculates cross-sections; overlays, meshes, connectors, and road-graph changes remain later stages.
 - Prefer complete individual functions with exact file locations for small changes; use patches when changes span multiple functions/files.
 - Be transparent about whether Godot was actually run. Patch application and `git diff --check` are not substitutes for runtime tests.
 
@@ -198,7 +204,8 @@ Based on the user's latest reports:
 - **Step 6B-B:** lane-pair geometry evaluator; all tests passed and committed/pushed by the user.
 - **Step 6C:** lane-candidate consolidation and validation; all tests passed (including the corrected fixture) and committed/pushed by the user.
 - **Step 7A:** centreline projection and reference-candidate selection; user confirmed tests passed and changes were committed/pushed.
-- **Step 7B-A:** chain-based setback station placement; current increment, patch/test verification pending.
+- **Step 7B-A:** chain-based setback station placement; user confirmed the focused and dependency tests passed.
+- **Step 7B-B1:** local maximum-extent and minimum-remaining-road validation; current increment, Godot runtime verification pending.
 
 Step 6 is complete and Step 7 is in progress on the existing `junction-geometry-step7` development branch. Confirm local branch/HEAD before applying patches. Do not create a new branch for each substep.
 
@@ -208,7 +215,7 @@ Step 6 is complete and Step 7 is in progress on the existing `junction-geometry-
 
 `JunctionBoundarySetbackPlacer` (Step 7B-A) computes `boundary_station = reference_station + D` with a configurable default `D = 2.0 m`. Negative stations use the finite inward port tangent; non-negative stations sample the full `VirtualRoadPath` using true 3D arc length, including across ordinary waypoints. It records source segment/span and remaining-distance diagnostics. It is read-only and does not construct the final cross-section or modify topology.
 
-The next increment is **Step 7B-B**: explicit maximum-junction-extent, minimum-remaining-road-length, and adjacent-junction-separation checks. Do not invent policy thresholds; keep them configurable and document defaults only after they are agreed. Boundary cross-sections and visual overlays follow in later increments.
+The current increment is **Step 7B-B1**: explicit caller-configured maximum-junction-extent and minimum-remaining-road checks. The next substep, **7B-B2**, will compare paired placements at both ends of a continuous chain to validate the usable gap between adjacent junction boundaries. Do not invent policy thresholds; keep them caller-configurable until values are agreed. Boundary cross-sections and visual overlays follow in later increments.
 
 ## 7. Starting a new ChatGPT conversation
 

@@ -40,6 +40,7 @@ The game focuses exclusively on the traffic management and road-building aspects
 | `docs/step5d2_curve_tangent_closest_pair.md` | Step 5D2 API, algorithm, test coverage, and limitations | Before using or extending curve/tangent closest pairs |
 | `docs/DEVELOPMENT_WORKFLOW.md` | Local paths, Git branch/patch workflow, test commands, and chat handoff | Every new ChatGPT conversation or when preparing a patch |
 | `docs/junction_boundary_setback_placement_step7b_a.md` | Step 7B-A setback station API, path sampling, limits, and tests | Before extending boundary setback calculations |
+| `docs/junction_boundary_setback_constraints_step7b_b1.md` | Step 7B-B1 explicit local extent/remaining-road constraints and B2 boundary-pairing boundary | Before extending setback constraint validation |
 
 ## 5. Architecture Summary
 
@@ -68,7 +69,7 @@ Levels are saved as JSON in `user://levels/`:
 
 ## 7. Current Implementation State
 
-- **Junction Geometry Rebuild:** Steps 1–3, Step 4A–4B3, Steps 5A–5D2, and Steps 6A–6C have passed user runtime tests on Godot 4.7.2. Step 6 is committed and pushed. Step 7A (centreline projection and reference-candidate selection) has passed user tests and is committed/pushed. Step 7B-A is the current increment: apply the configurable 2.0 m initial setback to each selected reference station and sample the resulting centreline position on the finite inward tangent or continuous `VirtualRoadPath`. It records source segment/span and remaining-distance diagnostics. It remains read-only: no final cross-section, junction patch, connector, waypoint absorption, or road-graph mutation. Step 7B-B will add explicit maximum-extent, minimum-remaining-road, and adjacent-junction-separation constraints without silently inventing thresholds. See `docs/junction_geometry_rebuild_plan.md`, `docs/junction_boundary_setback_placement_step7b_a.md`, and `docs/DEVELOPMENT_WORKFLOW.md`.
+- **Junction Geometry Rebuild:** Steps 1–3, Step 4A–4B3, Steps 5A–5D2, and Steps 6A–6C have passed user runtime tests on Godot 4.7.2. Step 6 is committed and pushed. Step 7A has passed user tests and is committed/pushed. Step 7B-A (chain-based setback station placement) has passed user tests; the user confirmed moving on. **Step 7B-B1 is the current increment:** a read-only validator checks explicit `maximum_junction_extent_m` and `minimum_remaining_road_length_m` values against Step 7B-A results. No project-wide threshold defaults are invented; callers must supply both values. Adjacent-junction boundary-to-boundary clearance is deliberately deferred to Step 7B-B2, which must receive paired placement results. No cross-section, junction patch, connector, waypoint absorption, or road-graph mutation is included. See `docs/junction_geometry_rebuild_plan.md`, `docs/junction_boundary_setback_placement_step7b_a.md`, `docs/junction_boundary_setback_constraints_step7b_b1.md`, and `docs/DEVELOPMENT_WORKFLOW.md`.
 
 - **Working**:
   - Road drawing (straight), snapping, T-junctions on straight segments, junction meshes.

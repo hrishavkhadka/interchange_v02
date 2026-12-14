@@ -1,5 +1,18 @@
-## 2026-12-14 — Junction Geometry Rebuild — Step 7B-A (Chain-based setback station placement)
+## 2026-12-14 — Junction Geometry Rebuild — Step 7B-B1 (Local setback constraints)
 **Commit:** pending user runtime tests and commit
+**Files:** `scripts/core/junction_boundary_setback_constraint_validator.gd`, `scripts/tests/junction_boundary_setback_constraint_validator_test.gd`, `docs/junction_boundary_setback_constraints_step7b_b1.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `CONTEXT.md`, `CHANGELOG.md`
+**Why:** Add explicit, caller-configured bounds to the read-only Step 7B-A boundary stations without inventing project-wide thresholds.
+**What:**
+- Added a read-only validator requiring explicit `maximum_junction_extent_m` and `minimum_remaining_road_length_m` options. No production defaults are supplied because the rebuild plan leaves both policy values open.
+- Measures junction extent as the absolute boundary station from the physical port, so both outward road consumption and negative tangent-side extent are bounded.
+- Checks the remaining continuous virtual-path length from the boundary to the chain terminus. It preserves unplaced approach records as not evaluated and reports per-approach failures without discarding the original placement data.
+- Explicitly reports adjacent-junction boundary separation as not evaluated and prevents the result from claiming readiness for cross-section construction. Paired boundary results are required for Step 7B-B2.
+- Added tests for both constraints, equality boundaries, negative stations, combined failures, missing/invalid options, malformed records, duplicate IDs, read-only behaviour, and the explicit B2 deferral.
+- Updated the workflow document, architecture, rebuild plan, context handoff, and this changelog.
+**Tested:** Patch application and static diff checks only. Godot 4.7.2 runtime verification is pending user testing. This increment is read-only; no in-editor check is required.
+
+## 2026-12-14 — Junction Geometry Rebuild — Step 7B-A (Chain-based setback station placement)
+**Commit:** user confirmed all focused and dependency tests passed on Godot 4.7.2
 **Files:** `scripts/core/junction_boundary_setback_placer.gd`, `scripts/tests/junction_boundary_setback_placer_test.gd`, `docs/junction_boundary_setback_placement_step7b_a.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `CONTEXT.md`, `CHANGELOG.md`
 **Why:** Apply the initial configurable setback to the selected Step 7A reference station and evaluate it on the actual continuous approach geometry, including compatible waypoint chains.
 **What:**
@@ -9,7 +22,7 @@
 - Retains the selected candidate identity/kind and reports sampled position/tangent, source segment/span/parameter, crossed-waypoint count, remaining path length, and remaining first-segment length. Out-of-tangent and out-of-chain placements are rejected per approach.
 - Added focused tests for default/configurable setback, waypoint-chain crossing, reversed traversal, negative tangent stations, tangent-to-path transition, path-end rejection, sloped 3D stationing, missing reference, invalid inputs, identity mismatch, and read-only guarantees.
 - Updated the workflow handoff and included `docs/DEVELOPMENT_WORKFLOW.md` in the patch.
-**Tested:** Patch application and static diff checks only. Godot 4.7.2 runtime verification is pending user testing. This increment is read-only; no in-editor check is required. Maximum extent, minimum remaining-road, and adjacent-junction-separation policy checks remain Step 7B-B.
+**Tested:** Patch application and static diff checks only. Godot 4.7.2 runtime verification is pending user testing. This increment is read-only; no in-editor check is required. Local maximum-extent and minimum-remaining-road checks are implemented in Step 7B-B1; paired adjacent-junction boundary clearance is Step 7B-B2.
 
 ## 2026-12-14 — Junction Geometry Rebuild — Step 7A (Centreline projection and reference selection)
 **Commit:** user confirmed tests passed and changes were committed/pushed on `junction-geometry-step7`

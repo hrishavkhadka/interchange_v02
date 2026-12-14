@@ -1,6 +1,6 @@
 # Junction Geometry Rebuild — Planning and Implementation Specification
 
-**Status:** Steps 1–3, Step 4A–4B3, Steps 5A–5D2, and Steps 6A–6C are user-verified on Godot 4.7.2. Step 7A (centreline projection and reference-candidate selection) is user-verified, committed, and pushed. Step 7B-A (chain-based setback station placement) is the current implementation increment. Steps 6 and 7A–7B-A remain read-only; 7B-A evaluates a configurable setback station on the finite port tangent or the continuous virtual approach path, without constructing the final boundary cross-section or modifying roads.
+**Status:** Steps 1–3, Step 4A–4B3, Steps 5A–5D2, and Steps 6A–6C are user-verified on Godot 4.7.2. Step 7A and Step 7B-A (chain-based setback station placement) are user-verified. Step 7B-B1 (local maximum-extent and minimum-remaining-road validation) is the current implementation increment. Steps 6 and 7A–7B-B1 remain read-only; no final boundary cross-section or road modification is constructed.
 **Source snapshot used for this implementation sequence:** uploaded project snapshot `c4b1f674a66a06d415170d35e55769a2ec7b3211`, incrementally reconstructed with the user-verified Step 5D1 parallel-continuum fix and the Step 5D2A/5D2B patches.
 **Important:** The plan describes the overall target architecture. A checked `[x]` item has passed its stated verification gate. Calculation-only steps are not connected to live road building until explicitly stated.
 
@@ -406,8 +406,10 @@ Only after 5A–5D pass independently should Step 6 enumerate incoming/outgoing 
 ### Step 7 — Boundary candidate selection and setback
 
 - **7A — Centreline projection and reference selection:** project each lane-pair candidate side onto its own physical approach centreline/path. Preserve the original candidate point and perpendicular/lateral residual. Per approach, choose the valid elevation-compatible candidate furthest inside the physical port segment; if none lies inside, choose the one nearest the physical segment interval, breaking ties by smaller perpendicular residual. Keep intersection, coincident-interval, and closest-approach kinds distinct.
-- **7B — Continuous-chain setback:** from the selected reference station, move outward from the junction into the road by configurable setback `D` along the virtual approach chain. Handle the finite inward tangent for negative stations and cross compatible waypoint segments without flattening/re-fitting curves.
-- **7C — Boundary cross-section calculation:** evaluate the centreline and lane/road edges at each accepted setback station, using the local tangent, grade, and road width. Validate station limits, remaining road length, adjacent-junction clearance, and maximum junction extent.
+- **7B-A — Continuous-chain setback:** from the selected reference station, move outward from the junction into the road by configurable setback `D` along the virtual approach chain. Handle the finite inward tangent for negative stations and cross compatible waypoint segments without flattening/re-fitting curves.
+- **7B-B1 — Local extent/remaining-road constraints:** validate `abs(boundary_station_m)` against an explicitly supplied maximum junction extent and `remaining_path_length_m` against an explicitly supplied minimum remaining-road length. No project-wide defaults are selected in this increment.
+- **7B-B2 — Adjacent-junction boundary clearance:** compare paired placement results at both ends of a continuous road chain and ensure the usable road section between the two boundaries meets an explicitly supplied minimum. A one-junction placement result is insufficient for this check.
+- **7C — Boundary cross-section calculation:** after 7B-B1 and 7B-B2 accept the boundary stations, evaluate the centreline and lane/road edges at each station using the local tangent, grade, and road width. Validate the resulting cross-section geometry and edge ordering; do not repeat or bypass the setback/adjacent-junction constraints.
 - **7D — Debug visualization and geometric acceptance:** render candidate side points, projected centreline points, rejected candidates/reasons, selected reference, reference station, setback vector, final station, and cross-section. Do not build the final patch until selected stations pass the geometric test matrix.
 - Grade-separated candidates remain diagnostic data and cannot become at-grade boundary references. This stage stays read-only until a later integration step explicitly materializes accepted geometry.
 
@@ -488,7 +490,7 @@ For every implementation step:
 6. Do not proceed to the next step until the user confirms the current test gate.
 7. Create a Git commit only after the step passes. Keep each milestone independently revertible.
 
-The next implementation checkpoint is Step 7A: project each elevation-compatible candidate side onto its own approach centreline and select one reference candidate per physical approach using the prescribed inside/interval rule. Do not apply setback, construct boundary cross-sections, or connect these calculations to live placement until the 7A selection tests pass.
+The current implementation checkpoint is Step 7B-B1: validate chain-based setback results against explicit maximum extent and minimum remaining-road limits. Do not construct boundary cross-sections or connect these calculations to live placement until local and adjacent-junction constraints have both passed their tests.
 
 ### Step 7B-A implementation note — chain-based setback station placement
 
@@ -496,4 +498,11 @@ The next implementation checkpoint is Step 7A: project each elevation-compatible
 
 Negative resulting stations are evaluated on the finite inward tangent continuation. Non-negative stations are sampled from the original `VirtualRoadPath` using true 3D arc length, including across compatible ordinary waypoints. The result reports the sampled position/tangent, owning source segment and span, boundary station, consumed waypoint count, remaining path length, and remaining distance on the first physical segment. It is read-only and validates the Step 7A/Step 6A node and approach identity snapshots.
 
-This increment deliberately records extent/remaining-length diagnostics without selecting provisional thresholds. Step 7B-B will add explicit maximum-junction-extent and minimum-remaining-road constraints, followed by adjacent-junction separation validation. Final cross-section construction and visual overlays remain subsequent steps.
+This increment deliberately records extent/remaining-length diagnostics without selecting provisional thresholds. Step 7B-B1 adds validation against caller-supplied maximum-junction-extent and minimum-remaining-road values. Step 7B-B2 will compare paired boundary results to validate the usable section between adjacent junctions. Final cross-section construction and visual overlays remain subsequent steps.
+
+
+### Step 7B-B1 implementation note — local setback constraints
+
+`JunctionBoundarySetbackConstraintValidator.validate(placement_result, options)` is a separate read-only pass. It requires `options.maximum_junction_extent_m` (finite and > 0) and `options.minimum_remaining_road_length_m` (finite and >= 0). The maximum extent is `abs(boundary_station_m)` from the physical approach port. The remaining-road metric is the placer’s `remaining_path_length_m`, measured along the continuous virtual path from the boundary to the chain terminus. Unplaced approaches remain not evaluated; malformed metrics and failed limits are reported per approach. No default policy thresholds are encoded.
+
+B1 does not test the gap between two separate junction boundaries. The next substep, 7B-B2, must receive matching placement results for both junctions and subtract both boundary stations from their shared continuous approach length. Cross-section construction remains out of scope.
