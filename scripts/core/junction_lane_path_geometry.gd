@@ -37,6 +37,8 @@ static func build_lane_path_geometry(
 	var port_span_index: int = -1
 	var port_t: float = 0.0
 	var port_native_offset: float = 0.0
+	var port_path_offset: float = 0.0
+	var port_source_lane_index: int = -1
 	var port_follows_native: bool = true
 	var port_segment_uid: int = 0
 
@@ -155,6 +157,8 @@ static func build_lane_path_geometry(
 			port_curve = curve
 			port_follows_native = follows_native
 			port_native_offset = native_offset
+			port_path_offset = path_offset
+			port_source_lane_index = source_lane_index
 			port_segment_uid = int(segment_record.get("segment_uid", segment.uid))
 			port_span_index = 0 if follows_native else segment_span_count - 1
 			port_t = 0.0 if follows_native else 1.0
@@ -193,12 +197,19 @@ static func build_lane_path_geometry(
 		"lane_id": str(lane_descriptor.get("lane_id", "")),
 		"approach_id": str(lane_descriptor.get("approach_id", "")),
 		"movement_role": str(lane_descriptor.get("movement_role", "")),
+		"source_lane_index": port_source_lane_index,
+		"native_lateral_offset_m": port_native_offset,
+		"path_lateral_offset_m": port_path_offset,
 		"path_total_length_m": float(lane_descriptor.get("path_total_length_m", expected_path_start)),
 		"path_span_count": span_records.size(),
 		"spans": span_records,
 		"junction_port": {
 			"segment": port_segment,
 			"segment_uid": port_segment_uid,
+			"segment_instance_id": port_segment.get_instance_id(),
+			"source_lane_index": port_source_lane_index,
+			"native_lateral_offset_m": port_native_offset,
+			"path_lateral_offset_m": port_path_offset,
 			"span_index": port_span_index,
 			"t": port_t,
 			"position": port_evaluation["position"],
