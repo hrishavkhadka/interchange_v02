@@ -173,6 +173,20 @@ godot --headless --path . --script res://scripts/tests/junction_adjacent_boundar
 godot --headless --path . --script res://scripts/tests/junction_boundary_cross_section_builder_test.gd
 ```
 
+**Step 7D-A — diagnostic renderer and Step 7D-A2 — interactive inspection viewport**
+
+```powershell
+godot --headless --path . --script res://scripts/tests/junction_boundary_debug_visualizer_test.gd
+godot --headless --path . --script res://scripts/tests/junction_boundary_debug_viewport_demo_test.gd
+godot --headless --path . --script res://scripts/tests/junction_boundary_cross_section_builder_test.gd
+```
+
+In Godot 4.7.2, open `scenes/test_junction_boundary_debug_visualizer.tscn` and press **F6**. The synthetic view contains a sloped 10 m road strip, two marked lanes, a boundary stripe, grid/metre ticks, coloured X/Y/Z axes, road/approach labels, and the diagnostic overlay. It is schematic demo geometry, not a live `RoadSegment` or junction patch.
+
+Viewport keyboard controls mirror the original `scripts/camera/orbit_camera.gd`: **W/A/S/D** move relative to camera forward/right, **Q/E** rotate, **R/F** tilt, **T/G** zoom; **mouse wheel** zooms and **middle-mouse drag** pans. Ctrl/Shift/Alt suppress keyboard camera movement as in the main camera. Demo-only conveniences are **right-mouse drag** orbit, **Shift+right-mouse drag** pan, **Home** reset, and **V** near-top-down. **F1-F9** toggle road surface, lane markings, grid/axes, cross-section, lanes, candidates, setback, status, and orientation respectively. Number keys 1-9 are left free for the main-game road-type shortcuts. The HUD uses a BBCode-enabled RichTextLabel so diagnostic colour names appear in their matching colours. The HUD reports visible diagnostic strokes versus the full stored stroke count and breaks those counts down by category. Marker crosses/arrows intentionally expand into several strokes, and multiple strokes may overlap at shared marker positions, so the raw count is not the count of distinct geometry features. The synthetic road uses dark asphalt against a lighter ground plane, road/lane labels, a visible coordinate grid, and a closer three-quarter camera. Camera orbit refreshes camera-facing ribbon widths.
+
+F12 in the normal main scene toggles a supplied overlay, but no live pipeline currently injects real snapshots. Keep the headless renderer and viewport-demo tests passing, and perform the F6 navigation/visibility check before committing this editor-only increment.
+
 Direct dependencies:
 
 ```powershell
@@ -185,7 +199,7 @@ godot --headless --path . --script res://scripts/tests/virtual_road_path_test.gd
 godot --headless --path . --script res://scripts/tests/offset_curve_geometry_test.gd
 ```
 
-B1 requires callers to supply `maximum_junction_extent_m` and `minimum_remaining_road_length_m`; B2 requires `minimum_adjacent_junction_clearance_m`. The rebuild plan has not selected project-wide values, so do not invent or hard-code production defaults. B1 checks each boundary station independently. B2 requires placement/enumeration snapshots for both junctions, matches their reverse `VirtualRoadPath` chains by exact source segment identity, and checks the usable section between the two boundaries. Positive stations consume chain length; negative inward-tangent stations consume none of the physical road chain. Step 7C requires an accepted B1 record for each placed approach plus the complete B2 scan result set, with `adjacent_pair_scan_complete = true`. It rebuilds the live `VirtualRoadPath`, checks segment order and endpoint continuity, validates every lane's per-segment mapping/curve/UID/station snapshots, then calculates horizontal road/lane edges and reports grade without banking. A negative station lies on the inward tangent and has no native curve station. Steps 7A through 7C remain read-only and do not modify roads, nodes, junction meshes, or lane connectors, so no in-editor check is required. Step 7D's debug overlays and later patch/road changes will require explicit visual/editor checks.
+B1 requires callers to supply `maximum_junction_extent_m` and `minimum_remaining_road_length_m`; B2 requires `minimum_adjacent_junction_clearance_m`. The rebuild plan has not selected project-wide values, so do not invent or hard-code production defaults. B1 checks each boundary station independently. B2 requires placement/enumeration snapshots for both junctions, matches their reverse `VirtualRoadPath` chains by exact source segment identity, and checks the usable section between the two boundaries. Positive stations consume chain length; negative inward-tangent stations consume none of the physical road chain. Step 7C requires an accepted B1 record for each placed approach plus the complete B2 scan result set, with `adjacent_pair_scan_complete = true`. It rebuilds the live `VirtualRoadPath`, checks segment order and endpoint continuity, validates every lane's per-segment mapping/curve/UID/station snapshots, then calculates horizontal road/lane edges and reports grade without banking. A negative station lies on the inward tangent and has no native curve station. Steps 7A through 7C remain read-only and do not modify roads, nodes, junction meshes, or lane connectors, so no in-editor check is required. Step 7D-A adds a read-only ImmediateMesh overlay. Step 7D-A2 adds a schematic road/lane surface, grid/axes/labels, and independent visibility toggles. Its camera keyboard bindings mirror the original `OrbitCamera.gd`: W/A/S/D move camera-relative, Q/E rotate, R/F tilt, T/G zoom; mouse wheel zoom and middle-mouse drag pan. Ctrl/Shift/Alt suppress keyboard camera navigation, matching the main camera. Right-drag orbit, Shift+right-drag pan, Home reset, and V top view are extra viewport conveniences. F1-F9 toggle visual layers so 1-9 remain available for the main game's road-type bindings. The legend uses colored RichTextLabel spans. Run both renderer and viewport-demo tests and perform the explicit F6 check. The renderer must safely fall back when optional reference tangents are malformed and must not infer an unknown candidate-side label. The main scene has an F12 visibility toggle plus `set_junction_boundary_debug_results(...)` / `clear_junction_boundary_debug_results()` APIs, but the live graph-wide pipeline caller is deferred to Step 7D-B. Do not invent values for the B1/B2 policy inputs.
 
 ### Step 5 geometry regression suite
 
@@ -231,17 +245,20 @@ Based on the user's latest reports:
 - **Step 7B-A:** chain-based setback station placement; user confirmed the focused and dependency tests passed.
 - **Step 7B-B1:** local maximum-extent and minimum-remaining-road validation; user confirmed tests passed and changes were committed/pushed.
 - **Step 7B-B2:** paired adjacent-junction boundary clearance; user confirmed focused and dependency tests passed and committed/pushed.
-- **Step 7C:** read-only boundary cross-section calculation; current increment, Godot 4.7.2 runtime tests pending.
+- **Step 7C:** read-only boundary cross-section calculation; user confirmed tests passed and committed/pushed.
+- **Step 7D-A:** read-only diagnostic renderer, main-scene F12 toggle/result-injection API, and synthetic visual demo scene. User confirmed the ImmediateMesh compatibility correction removed the runtime API error.
+- **Step 7D-A2:** current pending increment; adds interactive navigation, road/lane context, grid/axes, labels, and diagnostic visibility toggles. The new renderer/category and viewport-demo tests plus F6 verification still need Godot 4.7.2 execution.
+
 
 Step 6 is complete and Step 7 is in progress on the existing `junction-geometry-step7` development branch. Confirm local branch/HEAD before applying patches. Do not create a new branch for each substep.
 
-### Latest implementation scope (Step 7C)
+### Latest implementation scope (Step 7D-A2)
 
 `JunctionBoundaryCandidateSelector` (Step 7A) projects candidate side points onto their source approach centrelines and selects one reference candidate per physical approach. It preserves candidate kind and lane-pair provenance; it is read-only.
 
 `JunctionBoundarySetbackPlacer` (Step 7B-A) computes `boundary_station = reference_station + D` with a configurable default `D = 2.0 m`. Negative stations use the finite inward port tangent; non-negative stations sample the full `VirtualRoadPath` using true 3D arc length, including across ordinary waypoints. It records source segment/span and remaining-distance diagnostics. It is read-only and does not construct the final cross-section or modify topology.
 
-Step 7B-B1 validates caller-configured maximum junction extent and minimum remaining road length independently for each approach. Step 7B-B2 compares paired placements at both ends of an exact reverse-matched `VirtualRoadPath` chain and checks the usable gap between adjacent junction boundaries. Its required `minimum_adjacent_junction_clearance_m` input has no project-wide default. Step 7B-B2 is user-verified and committed/pushed. The current increment is **Step 7C**. `JunctionBoundaryCrossSectionBuilder` requires B1 acceptance and the complete B2 adjacent-pair scan, rebuilds and verifies the live virtual-path chain, checks every lane's per-segment curve/UID/direction/index/offset/station snapshot, then emits road and lane edge coordinates, local tangent, grade and orientation basis. Tangent-extension stations remain outside native source-curve stationing. The output is read-only and sets `ready_for_patch = false`; Step 7D visual diagnostics and later patch construction remain separate.
+Step 7B-B1 validates caller-configured maximum junction extent and minimum remaining road length independently for each approach. Step 7B-B2 compares paired placements at both ends of an exact reverse-matched `VirtualRoadPath` chain and checks the usable gap between adjacent junction boundaries. Its required `minimum_adjacent_junction_clearance_m` input has no project-wide default. Step 7B-B2 is user-verified and committed/pushed. Step 7C is user-verified and committed/pushed. `JunctionBoundaryCrossSectionBuilder` requires B1 acceptance and the complete B2 adjacent-pair scan, rebuilds and verifies the live virtual-path chain, checks every lane's per-segment curve/UID/direction/index/offset/station snapshot, then emits road and lane edge coordinates, local tangent, grade and orientation basis. Tangent-extension stations remain outside native source-curve stationing. The output is read-only and sets `ready_for_patch = false`. The current increment is **Step 7D-A2**, which improves the 7D-A read-only `ImmediateMesh` diagnostic renderer with orbit/pan/zoom navigation, mouse-independent keyboard panning, reset/top-down views, a synthetic asphalt road/lane context with strong ground contrast and labels, a metre grid/axes, per-category stroke counts, and independent diagnostic category visibility. The live graph-wide calculation/injection pipeline is deferred to Step 7D-B.
 
 ## 7. Starting a new ChatGPT conversation
 
@@ -261,8 +278,13 @@ Provide these items:
 
 Suggested opening message:
 
-> Continue the Godot interchange project from the uploaded current project ZIP and this workflow handoff. We are using Godot 4.7.2. The project root is `D:\interchange_versions\interchange2\interchange_v02`, and Git patches go in `D:\interchange_versions\interchange2\git_patches`. Steps 1–7B-B2 are complete and user-tested; Step 7C is the current read-only cross-section calculation increment. Use one `junction-geometry-step7` development branch for all Step 7 substeps; do not create a branch per substep. First inspect the plan, source, tests, Git status/log, and this handoff. Continue test-first in small increments; include `docs/DEVELOPMENT_WORKFLOW.md` in every patch, provide exact PowerShell apply/test/commit/push commands, and tell me explicitly when to commit.
+> Continue the Godot interchange project from the uploaded current project ZIP and this workflow handoff. We are using Godot 4.7.2. The project root is `D:\interchange_versions\interchange2\interchange_v02`, and Git patches go in `D:\interchange_versions\interchange2\git_patches`. Steps 1–7C are complete and user-tested; Step 7D-A is the read-only diagnostic renderer and Step 7D-A2 is the current interactive viewport/visualization improvement. Use one `junction-geometry-step7` development branch for all Step 7 substeps; do not create a branch per substep. First inspect the plan, source, tests, Git status/log, and this handoff. Continue test-first in small increments; include `docs/DEVELOPMENT_WORKFLOW.md` in every patch, provide exact PowerShell apply/test/commit/push commands, and tell me explicitly when to commit.
 
 ---
 
 **Reminder:** This file is a workflow and continuity note, not proof of the current working-tree state. Always verify the fresh ZIP, actual Git output, and latest test results before making changes.
+
+
+## Step 7D-A visual diagnostic note
+
+The F6 demo scene uses an orthographic camera activated after it enters the scene tree. The read-only overlay is rendered as camera-facing triangle ribbons, not GPU one-pixel line primitives. Check `active camera confirmed` in the Output panel and inspect `render_mesh_surface_count`, `render_mesh_vertex_count`, and `line_render_width_m` in the diagnostic summary. Optional numeric fields that are unavailable are shown as `null`; they must not be emitted as `NaN`.

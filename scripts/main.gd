@@ -1,5 +1,7 @@
 extends Node3D
 
+const JunctionBoundaryDebugVisualizerScript = preload("res://scripts/core/junction_boundary_debug_visualizer.gd")
+
 var _builder: RoadBuilder
 var _vehicles: VehicleManager
 var _junction_editor: JunctionEditor
@@ -12,6 +14,7 @@ var _save_dialog: ConfirmationDialog
 var _save_field: LineEdit
 var _load_dialog: ConfirmationDialog
 var _load_field: LineEdit
+var _junction_boundary_debug_visualizer: Node3D
 
 func _toolbar_to_builder_mode(tm: int) -> int:
 	if tm == 4 or tm == 5:
@@ -55,6 +58,10 @@ func _ready() -> void:
 	var junctions := JunctionRenderer.new()
 	junctions.name = "JunctionRenderer"
 	add_child(junctions)
+
+	_junction_boundary_debug_visualizer = JunctionBoundaryDebugVisualizerScript.new()
+	_junction_boundary_debug_visualizer.name = "JunctionBoundaryDebugVisualizer"
+	add_child(_junction_boundary_debug_visualizer)
 
 	var transitions := TransitionMesh.new()
 	transitions.name = "TransitionMesh"
@@ -142,6 +149,28 @@ func _ready() -> void:
 		_road_type_menu.visible = build and road_menu_expanded
 		_level_data_panel.visible = build and level_data_expanded)
 
+## Public bridge for the Step 7D diagnostic pipeline. Results must be read-only
+## Step 7C/7A/6C snapshots; this method only forwards them to the renderer.
+func set_junction_boundary_debug_results(
+		cross_section_results: Array,
+		selection_results: Array = [],
+		placement_results: Array = [],
+		consolidated_results: Array = []) -> Dictionary:
+	if _junction_boundary_debug_visualizer == null:
+		return {"valid": false, "reason": "boundary_debug_visualizer_is_not_ready"}
+	var result: Variant = _junction_boundary_debug_visualizer.call(
+		"set_diagnostic_results", cross_section_results, selection_results,
+		placement_results, consolidated_results)
+	if result is Dictionary:
+		return result
+	return {"valid": false, "reason": "boundary_debug_visualizer_returned_an_invalid_result"}
+
+
+func clear_junction_boundary_debug_results() -> void:
+	if _junction_boundary_debug_visualizer != null:
+		_junction_boundary_debug_visualizer.call("clear_diagnostic_results")
+
+
 func _build_dialogs() -> void:
 	_save_dialog = ConfirmationDialog.new()
 	_save_dialog.title = "Save Level (F9 or button)"
@@ -196,6 +225,18 @@ func _input(event: InputEvent) -> void:
 			print("[endpoint] misaligned: ", issues.size())
 			for issue in issues:
 				print(issue)
+			get_viewport().set_input_as_handled()
+			return
+		if ke.keycode == KEY_F12:
+			if _junction_boundary_debug_visualizer != null:
+				var should_show: bool = not _junction_boundary_debug_visualizer.visible
+				_junction_boundary_debug_visualizer.call("set_overlay_enabled", should_show)
+				if should_show and not bool(_junction_boundary_debug_visualizer.call("has_diagnostic_data")):
+					print("[junction-boundary-debug] no diagnostic snapshot loaded; use the Step 7D API or demo scene")
+				elif should_show:
+					print("[junction-boundary-debug] overlay enabled: ", _junction_boundary_debug_visualizer.call("get_debug_summary"))
+				else:
+					print("[junction-boundary-debug] overlay hidden")
 			get_viewport().set_input_as_handled()
 			return
 		# temporary end

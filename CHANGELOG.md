@@ -1,5 +1,29 @@
+## 2026-12-15 — Junction Geometry Rebuild — Step 7D-A2 (Interactive inspection viewport)
+**Commit:** pending Godot 4.7.2 tests and in-editor verification
+**Files:** `scripts/core/junction_boundary_debug_visualizer.gd`, `scripts/tests/junction_boundary_debug_visualizer_test.gd`, `scripts/tests/junction_boundary_debug_visualizer_demo.gd`, `scripts/tests/junction_boundary_debug_viewport_demo_test.gd`, `docs/junction_boundary_debug_viewport_step7d_a2.md`, `docs/junction_boundary_debug_visualization_step7d_a.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `docs/architecture.md`, `docs/junction_geometry_rebuild_plan.md`, `CONTEXT.md`, `CHANGELOG.md`
+**Why:** Improve the synthetic Step 7D-A inspection scene so a user can navigate it and recognize a road, its lanes, boundary cross-section, candidate markers, and coordinate frame instead of interpreting an unlabelled collection of diagnostic strokes.
+**What:**
+- Matched the original game camera keyboard bindings: W/A/S/D camera-relative movement, Q/E rotation, R/F pitch, and T/G zoom; retained mouse-wheel zoom and middle-mouse pan. Added right-mouse orbit, Shift+right-mouse pan, Home reset, and V near-top-down as demo-only conveniences. Ctrl/Shift/Alt suppress keyboard camera motion just like the main OrbitCamera.
+- Added a visibly contrasted dark-asphalt 10 m sloped synthetic road surface, two lane markings, lane labels, physical-port/boundary/direction labels, a lighter ground plane, ground grid, metre ticks, X/Y/Z axes, and an on-screen colour legend/navigation guide. This remains schematic demo geometry, not a generated project road or junction patch.
+- Added F1-F9 toggles for the road surface, lane markings, grid, and six diagnostic categories, leaving number keys 1-9 free for the main game's road-type shortcuts. The renderer retains source stroke records when a category is hidden and rebuilds only the visible ribbons; stored and visible stroke counts are broken down by category in the HUD.
+- Added `set_category_enabled()`, `get_category_visibility()`, `refresh_view_facing_ribbons()`, and a visible-stroke count in the renderer summary. Camera orbit refreshes ribbon orientation so strokes remain camera-facing after navigation.
+- Added category-filter and demo-scene tests for camera activation, each WASD movement direction, Q/E yaw, R/F pitch, T/G zoom, modifier suppression, mouse pan/orbit, reset/top-down, F1-F9 visibility toggles, and the coloured RichTextLabel legend. Added this step reference and updated the workflow handoff.
+**Tested:** Patch construction and static checks only. Godot 4.7.2 headless and F6 visual verification are pending user execution. No live graph pipeline, road mutation, junction patch, or connector construction is added.
+
+## 2026-12-15 — Junction Geometry Rebuild — Step 7D-A (Read-only boundary diagnostics renderer)
+**Commit:** pending user runtime and editor visual verification
+**Files:** `scripts/core/junction_boundary_debug_visualizer.gd`, `scripts/tests/junction_boundary_debug_visualizer_test.gd`, `scripts/tests/junction_boundary_debug_visualizer_demo.gd`, `scenes/test_junction_boundary_debug_visualizer.tscn`, `scripts/main.gd`, `docs/junction_boundary_debug_visualization_step7d_a.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `CONTEXT.md`, `CHANGELOG.md`
+**Why:** Make the Step 6–7 candidate and boundary calculations visually inspectable without connecting them to junction patch construction or mutating the road graph.
+**What:**
+- Added a read-only ImmediateMesh renderer for supplied per-node Step 7C cross-sections and optional Step 7A selection, Step 7B-A placement, and Step 6C consolidation snapshots.
+- Draws candidate-side points and centreline projections, selected references and physical-port station guides, setback vectors/final boundary markers, road outer cross-sections, unique lane edges/centres, tangent arrows, and grade indicators.
+- Draws rejected candidate source points/reasons, grade-separated candidate pairs, and rejected/not-evaluated approaches using distinct diagnostic colours. Numeric stations and rejection reasons remain accessible through `get_debug_summary()`.
+- Integrated the visualizer node into the main scene, exposed result-injection/clear methods, and assigned F12 as an overlay visibility toggle. No automatic graph-wide calculation pipeline or project policy defaults are added in this increment.
+- Added a headless renderer test and a synthetic Godot demo scene for an in-editor visual check. Added `docs/junction_boundary_debug_visualization_step7d_a.md` and updated the workflow handoff.
+**Tested:** Source review and patch application checks only; Godot 4.7.2 runtime tests and the in-editor demo check are pending user verification. The increment is read-only; no road, node, curve, junction mesh, or lane connector is modified.
+
 ## 2026-12-14 — Junction Geometry Rebuild — Step 7C (Boundary cross-section calculation)
-**Commit:** pending user runtime verification
+**Commit:** user confirmed tests passed and changes were committed/pushed
 **Files:** `scripts/core/junction_boundary_cross_section_builder.gd`, `scripts/tests/junction_boundary_cross_section_builder_test.gd`, `docs/junction_boundary_cross_sections_step7c.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `CONTEXT.md`, `CHANGELOG.md`
 **Why:** Convert the boundary stations accepted by both Step 7B-B1 local constraints and the complete Step 7B-B2 adjacent-junction scan into verified road/lane cross-section geometry, without constructing a junction patch.
 **What:**
@@ -10,7 +34,7 @@
 - Explicitly preserves missing references as not evaluated and rejected placements as rejected. B1 failures and B2 rejected/not-evaluated results block cross-section output. The result remains read-only and sets `ready_for_patch = false`.
 - Added 32 test routines covering straight/curved/sloped/reversed paths, multiple lane layouts, waypoint and exact-waypoint sampling, negative tangent extensions, B1/B2 gates, stale path/profile/Bezier/lane snapshots, malformed B2 provenance/read-only records, and input immutability.
 - Updated the architecture, rebuild plan, context handoff, and workflow guide.
-**Tested:** Patch application and static diff checks only. Godot 4.7.2 is not available in the patch-building environment; the user must run the focused test and listed dependencies. This increment is read-only; no in-editor check is required.
+**Tested:** User confirmed the focused and dependency Godot 4.7.2 tests passed and committed/pushed this increment. This increment is read-only; no in-editor check was required.
 
 ## 2026-12-14 — Junction Geometry Rebuild — Step 7B-B2 (Adjacent-junction boundary clearance)
 **Commit:** user confirmed focused and dependency tests passed and committed/pushed
@@ -24,10 +48,10 @@
 - Requires caller-supplied finite non-negative `minimum_adjacent_junction_clearance_m`; no project-wide threshold default is invented. The B2 result does not authorize cross-section construction.
 - Added tests for reversed path matching, threshold equality, short gaps, overlap, exact boundary touch, sub-tolerance overlap, negative stations, multi-waypoint chains, parallel chains, non-adjacent paths, mismatched source identity, missing placements, invalid snapshots/options, and read-only behaviour.
 - Updated the workflow handoff, architecture, rebuild plan, and current context.
-**Tested:** Patch application and static source review only. Godot 4.7.2 is not available in the patch-building environment; the user must run the focused test and listed regressions before this increment is considered complete. No in-editor check is required for this read-only calculation.
+**Tested:** User confirmed the focused and dependency Godot 4.7.2 tests passed and committed/pushed this increment. No in-editor check was required for this read-only calculation.
 
 ## 2026-12-14 — Junction Geometry Rebuild — Step 7B-B1 (Local setback constraints)
-**Commit:** pending user runtime tests and commit
+**Commit:** user confirmed tests passed and changes were committed/pushed
 **Files:** `scripts/core/junction_boundary_setback_constraint_validator.gd`, `scripts/tests/junction_boundary_setback_constraint_validator_test.gd`, `docs/junction_boundary_setback_constraints_step7b_b1.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `CONTEXT.md`, `CHANGELOG.md`
 **Why:** Add explicit, caller-configured bounds to the read-only Step 7B-A boundary stations without inventing project-wide thresholds.
 **What:**
@@ -37,7 +61,7 @@
 - Explicitly reports adjacent-junction boundary separation as not evaluated and prevents the result from claiming readiness for cross-section construction. Paired boundary results are required for Step 7B-B2.
 - Added tests for both constraints, equality boundaries, negative stations, combined failures, missing/invalid options, malformed records, duplicate IDs, read-only behaviour, and the explicit B2 deferral.
 - Updated the workflow document, architecture, rebuild plan, context handoff, and this changelog.
-**Tested:** Patch application and static diff checks only. Godot 4.7.2 runtime verification is pending user testing. This increment is read-only; no in-editor check is required.
+**Tested:** User confirmed the focused and dependency Godot 4.7.2 tests passed and committed/pushed this increment. This increment is read-only; no in-editor check was required.
 
 ## 2026-12-14 — Junction Geometry Rebuild — Step 7B-A (Chain-based setback station placement)
 **Commit:** user confirmed all focused and dependency tests passed on Godot 4.7.2
@@ -50,7 +74,7 @@
 - Retains the selected candidate identity/kind and reports sampled position/tangent, source segment/span/parameter, crossed-waypoint count, remaining path length, and remaining first-segment length. Out-of-tangent and out-of-chain placements are rejected per approach.
 - Added focused tests for default/configurable setback, waypoint-chain crossing, reversed traversal, negative tangent stations, tangent-to-path transition, path-end rejection, sloped 3D stationing, missing reference, invalid inputs, identity mismatch, and read-only guarantees.
 - Updated the workflow handoff and included `docs/DEVELOPMENT_WORKFLOW.md` in the patch.
-**Tested:** Patch application and static diff checks only. Godot 4.7.2 runtime verification is pending user testing. This increment is read-only; no in-editor check is required. Local maximum-extent and minimum-remaining-road checks are implemented in Step 7B-B1; paired adjacent-junction boundary clearance is Step 7B-B2.
+**Tested:** User confirmed the focused and dependency Godot 4.7.2 tests passed. This increment is read-only; no in-editor check was required. Local maximum-extent and minimum-remaining-road checks are implemented in Step 7B-B1; paired adjacent-junction boundary clearance is Step 7B-B2.
 
 ## 2026-12-14 — Junction Geometry Rebuild — Step 7A (Centreline projection and reference selection)
 **Commit:** user confirmed tests passed and changes were committed/pushed on `junction-geometry-step7`
@@ -309,3 +333,25 @@ Append-only log of every phase commit. **Newest entries at the top.**
 - Select the common longitudinal station nearest the junction/search centre, invert each span's monotonic offset-station mapping to recover Bezier parameters, and preserve both 3D positions and vertical separation.
 - Keep curved, non-parallel, non-monotonic, and non-overlapping spans on the general bounded multi-basin solver.
 - Add a reversed-span regression to verify direction-independent centre selection.
+
+
+### Step 7D-A visual rendering correction (pending user verification)
+- Replaced one-pixel ImmediateMesh line primitives with camera-facing triangle ribbons for a legible diagnostic overlay.
+- Made the synthetic demo camera explicitly current after entering the scene tree and changed to an orthographic framing.
+- Populated missing demo diagnostic fields and changed unavailable/non-finite optional metrics to `null` instead of `NaN`.
+- Added headless checks for render-mesh vertex counts and null handling.
+
+
+## Step 7D-A2 camera-binding and colour-legend follow-up (pending user verification)
+- Matched camera keyboard bindings to the main game's `OrbitCamera.gd`: W/A/S/D camera-relative movement, Q/E yaw, R/F pitch, and T/G zoom. Corrected the WASD movement direction by deriving forward/right from the active camera basis, flattening Y, and applying the same signs as the main camera.
+- Matched modifier handling so Ctrl, Shift, or Alt suppresses keyboard camera navigation and does not steal modified shortcuts. Preserved middle-mouse pan and mouse-wheel zoom; right-drag orbit, Shift+right-drag pan, Home reset, and V top view remain demo-only conveniences.
+- Moved demo visibility toggles from number keys to F1-F9 so the main game's 1-9 road-type bindings remain unobstructed.
+- Replaced the plain HUD Label with a BBCode-enabled RichTextLabel and rendered each diagnostic colour name in its corresponding colour.
+- Expanded viewport headless tests for each movement direction, rotate/tilt/zoom binding, modifier suppression, function-key toggles, and coloured legend rendering.
+
+
+## Step 7D-A2 — main-game camera binding and coloured legend follow-up (pending user verification)
+- Corrected WASD direction and movement model to match the original `scripts/camera/orbit_camera.gd`: continuous camera-relative forward/right movement based on the flattened active-camera basis. W moves along `-camera.basis.z`, S reverses it, A moves opposite `camera.basis.x`, and D follows it. Pan speed scales with the demo orthographic size for precision.
+- Added the original Q/E yaw, R/F pitch, and T/G zoom key bindings. Mouse wheel zoom and middle-mouse pan remain. Ctrl/Shift/Alt suppress camera keyboard navigation, matching the main camera.
+- Kept right-drag orbit, Shift+right-drag pan, Home reset and V near-top-down as demo-only conveniences. Moved display toggles to F1-F9 so number keys 1-9 remain free for main-game road-type selection.
+- Replaced the legend's plain text with a BBCode-enabled RichTextLabel and colour-coded all diagnostic colour names. Added headless coverage for direction, rotation, tilt, zoom, modifiers, function-key toggles, and legend markup.
