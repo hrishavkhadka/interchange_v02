@@ -1,5 +1,19 @@
+## 2026-12-14 — Junction Geometry Rebuild — Step 7C (Boundary cross-section calculation)
+**Commit:** pending user runtime verification
+**Files:** `scripts/core/junction_boundary_cross_section_builder.gd`, `scripts/tests/junction_boundary_cross_section_builder_test.gd`, `docs/junction_boundary_cross_sections_step7c.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `CONTEXT.md`, `CHANGELOG.md`
+**Why:** Convert the boundary stations accepted by both Step 7B-B1 local constraints and the complete Step 7B-B2 adjacent-junction scan into verified road/lane cross-section geometry, without constructing a junction patch.
+**What:**
+- Added read-only `JunctionBoundaryCrossSectionBuilder.build(...)`, requiring matching placement/enumeration/B1 snapshots and an explicit `adjacent_pair_scan_complete` flag with the full set of B2 results.
+- Samples non-negative stations from the original `VirtualRoadPath` using true 3D arc length and evaluates negative stations on the finite inward tangent. Tangent-extension points are explicitly outside the native source curve and carry no native curve station/path-entry index.
+- Validates current virtual-path entry lengths/continuity and rebuilds the live path to detect changed chain topology/profile termination; validates physical port/tangent identity, boundary segment/span/parameter metadata, live road-profile width/lane-count snapshots, and every lane's per-segment curve/UID/direction/source-index/offset/station/span mapping.
+- Calculates road outer edges, lane centres/edges, ordered shared lane boundaries, signed grade and a right-handed cross-section basis. Lateral offsets remain horizontal at centreline elevation, consistent with existing road/lane geometry; no banking, shoulders, mesh, or materialization is included.
+- Explicitly preserves missing references as not evaluated and rejected placements as rejected. B1 failures and B2 rejected/not-evaluated results block cross-section output. The result remains read-only and sets `ready_for_patch = false`.
+- Added 32 test routines covering straight/curved/sloped/reversed paths, multiple lane layouts, waypoint and exact-waypoint sampling, negative tangent extensions, B1/B2 gates, stale path/profile/Bezier/lane snapshots, malformed B2 provenance/read-only records, and input immutability.
+- Updated the architecture, rebuild plan, context handoff, and workflow guide.
+**Tested:** Patch application and static diff checks only. Godot 4.7.2 is not available in the patch-building environment; the user must run the focused test and listed dependencies. This increment is read-only; no in-editor check is required.
+
 ## 2026-12-14 — Junction Geometry Rebuild — Step 7B-B2 (Adjacent-junction boundary clearance)
-**Commit:** pending user verification
+**Commit:** user confirmed focused and dependency tests passed and committed/pushed
 **Files:** `scripts/core/junction_adjacent_boundary_clearance_validator.gd`, `scripts/tests/junction_adjacent_boundary_clearance_validator_test.gd`, `docs/junction_adjacent_boundary_clearance_step7b_b2.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `docs/junction_geometry_rebuild_plan.md`, `docs/architecture.md`, `CONTEXT.md`, `CHANGELOG.md`
 **Why:** Complete the paired setback-constraint check that Step 7B-B1 deliberately deferred. A single junction's remaining path length is not the usable road gap between two adjacent junction boundaries.
 **What:**

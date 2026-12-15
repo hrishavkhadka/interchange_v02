@@ -42,6 +42,7 @@ The game focuses exclusively on the traffic management and road-building aspects
 | `docs/junction_boundary_setback_placement_step7b_a.md` | Step 7B-A setback station API, path sampling, limits, and tests | Before extending boundary setback calculations |
 | `docs/junction_boundary_setback_constraints_step7b_b1.md` | Step 7B-B1 explicit local extent/remaining-road constraints and B2 boundary-pairing boundary | Before extending setback constraint validation |
 | `docs/junction_adjacent_boundary_clearance_step7b_b2.md` | Step 7B-B2 reverse-chain matching and paired boundary-to-boundary clearance | Before extending adjacent-junction spacing validation |
+| `docs/junction_boundary_cross_sections_step7c.md` | Step 7C cross-section frame, lane/edge positions, source validation, and limitations | Before extending boundary cross-section calculations |
 
 ## 5. Architecture Summary
 
@@ -70,7 +71,7 @@ Levels are saved as JSON in `user://levels/`:
 
 ## 7. Current Implementation State
 
-- **Junction Geometry Rebuild:** Steps 1–3, Step 4A–4B3, Steps 5A–5D2, Steps 6A–6C, Step 7A, Step 7B-A, and Step 7B-B1 have passed user runtime tests on Godot 4.7.2; the user reports the completed increments have been committed/pushed. **Step 7B-B2 is the current increment:** a read-only paired validator matches the two junctions' `VirtualRoadPath` chains by exact source segment identity and opposite traversal, then calculates the road section remaining between their setback boundaries. Positive stations consume physical chain length; negative inward-tangent stations consume none. The minimum usable section is a required caller-supplied value; no project-wide threshold default is invented. No cross-section, junction patch, connector, waypoint absorption, or road-graph mutation is included. See `docs/junction_geometry_rebuild_plan.md`, `docs/junction_boundary_setback_placement_step7b_a.md`, `docs/junction_boundary_setback_constraints_step7b_b1.md`, `docs/junction_adjacent_boundary_clearance_step7b_b2.md`, and `docs/DEVELOPMENT_WORKFLOW.md`.
+- **Junction Geometry Rebuild:** Steps 1–3, Step 4A–4B3, Steps 5A–5D2, Steps 6A–6C, Step 7A, and Step 7B-A through Step 7B-B2 have passed user runtime tests on Godot 4.7.2; the user reports the completed increments have been committed/pushed. **Step 7C is the current increment:** a read-only boundary cross-section builder samples each accepted boundary station, rebuilds and validates the live virtual-path chain, verifies every lane's per-segment curve/UID/direction/source-index/offset/station snapshot, calculates road/lane centres and edges, reports grade, and returns a right-handed orientation basis. It requires accepted B1 checks and the complete B2 adjacent-pair scan. Negative tangent-extension stations are explicitly outside the native curve. No mesh, debug overlay, junction patch, connector, waypoint absorption, or road-graph mutation is included. See `docs/junction_geometry_rebuild_plan.md`, the Step 7A/7B references, `docs/junction_boundary_cross_sections_step7c.md`, and `docs/DEVELOPMENT_WORKFLOW.md`.
 
 - **Working**:
   - Road drawing (straight), snapping, T-junctions on straight segments, junction meshes.

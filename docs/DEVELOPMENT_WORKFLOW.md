@@ -167,7 +167,25 @@ godot --headless --path . --script res://scripts/tests/junction_boundary_setback
 godot --headless --path . --script res://scripts/tests/junction_adjacent_boundary_clearance_validator_test.gd
 ```
 
-B1 requires callers to supply `maximum_junction_extent_m` and `minimum_remaining_road_length_m`; B2 requires `minimum_adjacent_junction_clearance_m`. The rebuild plan has not selected project-wide values, so do not invent or hard-code production defaults. B1 checks each boundary station independently. B2 requires placement/enumeration snapshots for both junctions, matches their reverse `VirtualRoadPath` chains by exact source segment identity, and checks the usable section between the two boundaries. Positive stations consume chain length; negative inward-tangent stations consume none of the physical road chain. Steps 7A through 7B-B2 are read-only and do not modify roads, nodes, junction meshes, or lane connectors, so no in-editor check is required. Later increments that construct final cross-sections, debug overlays, patches, or live road changes will require explicit visual/editor checks.
+**Step 7C — boundary cross-section calculation**
+
+```powershell
+godot --headless --path . --script res://scripts/tests/junction_boundary_cross_section_builder_test.gd
+```
+
+Direct dependencies:
+
+```powershell
+godot --headless --path . --script res://scripts/tests/junction_boundary_setback_constraint_validator_test.gd
+godot --headless --path . --script res://scripts/tests/junction_boundary_setback_placer_test.gd
+godot --headless --path . --script res://scripts/tests/junction_adjacent_boundary_clearance_validator_test.gd
+godot --headless --path . --script res://scripts/tests/junction_boundary_candidate_selector_test.gd
+godot --headless --path . --script res://scripts/tests/junction_lane_pair_enumerator_test.gd
+godot --headless --path . --script res://scripts/tests/virtual_road_path_test.gd
+godot --headless --path . --script res://scripts/tests/offset_curve_geometry_test.gd
+```
+
+B1 requires callers to supply `maximum_junction_extent_m` and `minimum_remaining_road_length_m`; B2 requires `minimum_adjacent_junction_clearance_m`. The rebuild plan has not selected project-wide values, so do not invent or hard-code production defaults. B1 checks each boundary station independently. B2 requires placement/enumeration snapshots for both junctions, matches their reverse `VirtualRoadPath` chains by exact source segment identity, and checks the usable section between the two boundaries. Positive stations consume chain length; negative inward-tangent stations consume none of the physical road chain. Step 7C requires an accepted B1 record for each placed approach plus the complete B2 scan result set, with `adjacent_pair_scan_complete = true`. It rebuilds the live `VirtualRoadPath`, checks segment order and endpoint continuity, validates every lane's per-segment mapping/curve/UID/station snapshots, then calculates horizontal road/lane edges and reports grade without banking. A negative station lies on the inward tangent and has no native curve station. Steps 7A through 7C remain read-only and do not modify roads, nodes, junction meshes, or lane connectors, so no in-editor check is required. Step 7D's debug overlays and later patch/road changes will require explicit visual/editor checks.
 
 ### Step 5 geometry regression suite
 
@@ -192,7 +210,7 @@ Step 5A and 5B share the `bounded_offset_curve_intersections_test.gd` test file.
 - Use the existing `OffsetCurveGeometry` evaluator and bounded Step 5 solvers rather than approximating mathematical offset geometry with render samples.
 - Be careful with reversed virtual-road traversal: native curve direction and native signed lateral offset are not the same as path-oriented left/right metadata. Do not change offset signs without tracing the evaluator's convention.
 - Keep intersections, closest approaches, and coincident intervals semantically distinct. Preserve horizontal and vertical separation independently; do not collapse grade-separated geometry into a 2D coincidence.
-- Keep each boundary stage separate: Step 7A selects reference candidates; Step 7B-A applies and samples the setback station; Step 7B-B1 checks local extent/remaining-road limits; Step 7B-B2 checks paired adjacent-junction boundary clearance. Step 7C calculates cross-sections; overlays, meshes, connectors, and road-graph changes remain later stages.
+- Keep each boundary stage separate: Step 7A selects reference candidates; Step 7B-A applies and samples the setback station; Step 7B-B1 checks local extent/remaining-road limits; Step 7B-B2 checks paired adjacent-junction boundary clearance; Step 7C calculates read-only centreline/road/lane cross-sections. Step 7D adds visual diagnostics; meshes, connectors, and road-graph changes remain later stages.
 - Prefer complete individual functions with exact file locations for small changes; use patches when changes span multiple functions/files.
 - Be transparent about whether Godot was actually run. Patch application and `git diff --check` are not substitutes for runtime tests.
 
@@ -212,17 +230,18 @@ Based on the user's latest reports:
 - **Step 7A:** centreline projection and reference-candidate selection; user confirmed tests passed and changes were committed/pushed.
 - **Step 7B-A:** chain-based setback station placement; user confirmed the focused and dependency tests passed.
 - **Step 7B-B1:** local maximum-extent and minimum-remaining-road validation; user confirmed tests passed and changes were committed/pushed.
-- **Step 7B-B2:** paired adjacent-junction boundary clearance; current increment, patch/runtime tests pending.
+- **Step 7B-B2:** paired adjacent-junction boundary clearance; user confirmed focused and dependency tests passed and committed/pushed.
+- **Step 7C:** read-only boundary cross-section calculation; current increment, Godot 4.7.2 runtime tests pending.
 
 Step 6 is complete and Step 7 is in progress on the existing `junction-geometry-step7` development branch. Confirm local branch/HEAD before applying patches. Do not create a new branch for each substep.
 
-### Latest implementation scope (Step 7B-B2)
+### Latest implementation scope (Step 7C)
 
 `JunctionBoundaryCandidateSelector` (Step 7A) projects candidate side points onto their source approach centrelines and selects one reference candidate per physical approach. It preserves candidate kind and lane-pair provenance; it is read-only.
 
 `JunctionBoundarySetbackPlacer` (Step 7B-A) computes `boundary_station = reference_station + D` with a configurable default `D = 2.0 m`. Negative stations use the finite inward port tangent; non-negative stations sample the full `VirtualRoadPath` using true 3D arc length, including across ordinary waypoints. It records source segment/span and remaining-distance diagnostics. It is read-only and does not construct the final cross-section or modify topology.
 
-Step 7B-B1 validates caller-configured maximum junction extent and minimum remaining road length independently for each approach. Step 7B-B2 compares paired placements at both ends of an exact reverse-matched `VirtualRoadPath` chain and checks the usable gap between adjacent junction boundaries. Its required `minimum_adjacent_junction_clearance_m` input has no project-wide default. The current increment is **Step 7B-B2**; after its tests pass, Step 7C will calculate boundary cross-sections. Do not treat B2 alone as authorization to construct them.
+Step 7B-B1 validates caller-configured maximum junction extent and minimum remaining road length independently for each approach. Step 7B-B2 compares paired placements at both ends of an exact reverse-matched `VirtualRoadPath` chain and checks the usable gap between adjacent junction boundaries. Its required `minimum_adjacent_junction_clearance_m` input has no project-wide default. Step 7B-B2 is user-verified and committed/pushed. The current increment is **Step 7C**. `JunctionBoundaryCrossSectionBuilder` requires B1 acceptance and the complete B2 adjacent-pair scan, rebuilds and verifies the live virtual-path chain, checks every lane's per-segment curve/UID/direction/index/offset/station snapshot, then emits road and lane edge coordinates, local tangent, grade and orientation basis. Tangent-extension stations remain outside native source-curve stationing. The output is read-only and sets `ready_for_patch = false`; Step 7D visual diagnostics and later patch construction remain separate.
 
 ## 7. Starting a new ChatGPT conversation
 
@@ -242,7 +261,7 @@ Provide these items:
 
 Suggested opening message:
 
-> Continue the Godot interchange project from the uploaded current project ZIP and workflow handoff. We are using Godot 4.7.2. The project root is `D:\interchange_versions\interchange2\interchange_v02`, and Git patches go in `D:\interchange_versions\interchange2\git_patches`. Step 6A–6C are complete, tested, committed and pushed. Use one `junction-geometry-step7` development branch for the whole Step 7 phase; do not create a branch per substep. First inspect the current plan, source, tests, Git status/log, and this handoff. Continue with the next small, test-first increment; provide patch files and exact PowerShell commands, and tell me explicitly when to commit and push.
+> Continue the Godot interchange project from the uploaded current project ZIP and this workflow handoff. We are using Godot 4.7.2. The project root is `D:\interchange_versions\interchange2\interchange_v02`, and Git patches go in `D:\interchange_versions\interchange2\git_patches`. Steps 1–7B-B2 are complete and user-tested; Step 7C is the current read-only cross-section calculation increment. Use one `junction-geometry-step7` development branch for all Step 7 substeps; do not create a branch per substep. First inspect the plan, source, tests, Git status/log, and this handoff. Continue test-first in small increments; include `docs/DEVELOPMENT_WORKFLOW.md` in every patch, provide exact PowerShell apply/test/commit/push commands, and tell me explicitly when to commit.
 
 ---
 
