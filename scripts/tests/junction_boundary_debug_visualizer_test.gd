@@ -18,6 +18,7 @@ func _run() -> void:
 	_test_diagnostic_categories_can_be_toggled_independently()
 	_test_missing_optional_numeric_diagnostics_are_null_not_nan()
 	_test_render_mesh_uses_visible_ribbon_triangles()
+	_test_diagnostic_surface_lift_and_world_bounds_cover_all_nodes()
 	_test_grade_direction_is_reported_for_sloped_cross_sections()
 	_test_selected_reference_and_setback_are_drawn()
 	_test_invalid_reference_tangent_uses_safe_approach_fallback()
@@ -58,6 +59,36 @@ func _test_render_mesh_uses_visible_ribbon_triangles() -> void:
 	_expect(int(summary.get("render_mesh_surface_count", 0)) == 1, "overlay creates one triangle surface for robust 3D line ribbons")
 	_expect(int(summary.get("render_mesh_vertex_count", 0)) == expected_vertices, "each diagnostic segment expands into six visible ribbon vertices")
 	_expect(float(summary.get("line_render_width_m", 0.0)) > 0.0, "diagnostic ribbon width is non-zero")
+
+
+func _test_diagnostic_surface_lift_and_world_bounds_cover_all_nodes() -> void:
+	var first_cross: Dictionary = _make_cross_section_result()
+	var second_cross: Dictionary = _make_cross_section_result()
+	second_cross["node_id"] = 9702
+	var second_approach: Dictionary = second_cross["approach_results"][0]
+	second_approach["centerline_position"] = Vector3(500.0, 12.0, -300.0)
+	second_approach["road_left_edge_position"] = Vector3(500.0, 12.0, -296.8)
+	second_approach["road_right_edge_position"] = Vector3(500.0, 12.0, -303.2)
+	second_approach["lateral_edges"] = [
+		{"position": Vector3(500.0, 12.0, -296.8), "offset_m": -3.2, "edge_role": "road_outer_edge", "adjacent_lane_ids": []},
+		{"position": Vector3(500.0, 12.0, -300.0), "offset_m": 0.0, "edge_role": "lane_boundary", "adjacent_lane_ids": ["lane_0", "lane_1"]},
+		{"position": Vector3(500.0, 12.0, -303.2), "offset_m": 3.2, "edge_role": "road_outer_edge", "adjacent_lane_ids": []},
+	]
+	var lane_records: Array = second_approach["lane_records"]
+	for lane_index in range(lane_records.size()):
+		var lane: Dictionary = lane_records[lane_index]
+		lane["center_position"] = Vector3(500.0, 12.0, -301.6 if lane_index == 0 else -298.4)
+		lane_records[lane_index] = lane
+	second_approach["lane_records"] = lane_records
+	second_cross["approach_results"][0] = second_approach
+	var result: Dictionary = _visualizer.set_diagnostic_results([first_cross, second_cross])
+	var bounds: AABB = _visualizer.get_debug_bounds()
+	var summary: Dictionary = _visualizer.get_debug_summary()
+	_expect(bool(result.get("valid", false)), "multi-node diagnostic snapshots are accepted")
+	_expect(bounds.position.x <= -0.99 and bounds.position.x + bounds.size.x > 500.0, "diagnostic world bounds include distant junctions in both map directions")
+	_expect(bounds.position.z < -300.0 and bounds.position.z + bounds.size.z > 1.0, "diagnostic world bounds include the full network depth")
+	_expect(bounds.position.y < 0.0 and bounds.position.y + bounds.size.y > 12.0, "diagnostic world bounds include ground and elevated junctions")
+	_expect(is_equal_approx(float(summary.get("diagnostic_surface_lift_m", 0.0)), 0.18), "diagnostic strokes have an explicit 18 cm render-only lift")
 
 
 func _test_missing_optional_numeric_diagnostics_are_null_not_nan() -> void:

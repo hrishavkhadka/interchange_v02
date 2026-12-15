@@ -4,3 +4,8 @@
 
 [node name="Main" type="Node3D" unique_id=1003973490]
 script = ExtResource("1_o5qli")
+junction_debug_max_search_radius_m = 50.0
+junction_debug_tangent_extension_m = 10.0
+junction_debug_maximum_extent_m = 25.0
+junction_debug_minimum_remaining_road_m = 0.0
+junction_debug_minimum_adjacent_clearance_m = 0.0

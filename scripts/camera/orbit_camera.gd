@@ -15,6 +15,9 @@ var _pivot := Vector3.ZERO
 var _yaw := 0.6
 var _pitch := -0.9
 var _distance := 120.0
+# A diagnostic fit may need to zoom beyond the normal gameplay limit. Keep
+# that temporary runtime allowance separate from the exported camera setting.
+var _focus_distance_limit := 0.0
 
 var _panning := false
 
@@ -78,7 +81,7 @@ func _process(delta: float) -> void:
 		zoom_dir += 1.0
 	if zoom_dir != 0.0:
 		var factor: float = 1.0 + KEY_ZOOM_SPEED * delta * zoom_dir
-		_distance = clampf(_distance * factor, min_distance, max_distance)
+		_distance = clampf(_distance * factor, min_distance, _effective_max_distance())
 		_apply()
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -89,11 +92,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				_panning = mb.pressed
 			MOUSE_BUTTON_WHEEL_UP:
 				if mb.pressed:
-					_distance = clampf(_distance / zoom_factor, min_distance, max_distance)
+					_distance = clampf(_distance / zoom_factor, min_distance, _effective_max_distance())
 					_apply()
 			MOUSE_BUTTON_WHEEL_DOWN:
 				if mb.pressed:
-					_distance = clampf(_distance * zoom_factor, min_distance, max_distance)
+					_distance = clampf(_distance * zoom_factor, min_distance, _effective_max_distance())
 					_apply()
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
@@ -116,3 +119,72 @@ func _apply() -> void:
 	) * _distance
 	_camera.global_position = _pivot + offset
 	_camera.look_at(_pivot, Vector3.UP)
+
+
+## Frames a world-space bounds box while preserving the current orbit yaw/pitch.
+## Returns the applied distance and whether the fit needed a temporary zoom-out allowance.
+func focus_on_bounds(bounds: AABB, padding: float = 1.25) -> Dictionary:
+	if not _is_finite_vector3(bounds.position) or not _is_finite_vector3(bounds.size) \
+			or bounds.size.x < 0.0 or bounds.size.y < 0.0 or bounds.size.z < 0.0 \
+			or bounds.size.length_squared() <= 0.000001:
+		return {"valid": false, "reason": "bounds_are_empty_or_invalid"}
+	if is_nan(padding) or is_inf(padding) or padding < 1.0:
+		return {"valid": false, "reason": "padding_must_be_finite_and_at_least_one"}
+	if _camera == null:
+		return {"valid": false, "reason": "orbit_camera_has_no_camera3d"}
+	var center: Vector3 = bounds.position + bounds.size * 0.5
+	var radius: float = maxf(bounds.size.length() * 0.5, min_distance * 0.5)
+	if _camera.projection == Camera3D.PROJECTION_ORTHOGONAL:
+		var viewport_size: Vector2 = _camera.get_viewport().get_visible_rect().size
+		var aspect: float = maxf(viewport_size.x / maxf(1.0, viewport_size.y), 0.1)
+		# The world-space bounding sphere is independent of the current orbit
+		# orientation, so its diameter safely fits both viewport dimensions.
+		var required_orthographic_size: float = radius * 2.0 * padding / minf(1.0, aspect)
+		_camera.size = maxf(required_orthographic_size, 1.0)
+		var required_orbit_distance: float = maxf(radius * 2.2, min_distance)
+		_focus_distance_limit = maxf(_focus_distance_limit, required_orbit_distance)
+		_distance = clampf(required_orbit_distance, min_distance, _effective_max_distance())
+		_pivot = center
+		_apply()
+		return {
+			"valid": true,
+			"bounds_center": center,
+			"bounds_size": bounds.size,
+			"applied_distance": _distance,
+			"distance_was_clamped": false,
+			"distance_limit_expanded": _focus_distance_limit > max_distance,
+			"effective_max_distance": _effective_max_distance(),
+			"projection": "orthogonal",
+		}
+	var viewport_size: Vector2 = _camera.get_viewport().get_visible_rect().size
+	var aspect_ratio: float = maxf(viewport_size.x / maxf(viewport_size.y, 1.0), 0.1)
+	var vertical_half_fov: float = deg_to_rad(_camera.fov) * 0.5
+	var horizontal_half_fov: float = atan(tan(vertical_half_fov) * aspect_ratio)
+	var limiting_half_fov: float = minf(vertical_half_fov, horizontal_half_fov)
+	var required_distance: float = radius / maxf(sin(limiting_half_fov), 0.01) * padding
+	_focus_distance_limit = maxf(_focus_distance_limit, required_distance)
+	var applied_distance: float = clampf(required_distance, min_distance, _effective_max_distance())
+	_pivot = center
+	_distance = applied_distance
+	_apply()
+	return {
+		"valid": true,
+		"bounds_center": center,
+		"bounds_size": bounds.size,
+		"required_distance": required_distance,
+		"applied_distance": applied_distance,
+		"distance_was_clamped": absf(applied_distance - required_distance) > 0.001,
+		"distance_limit_expanded": _focus_distance_limit > max_distance,
+		"effective_max_distance": _effective_max_distance(),
+		"projection": "perspective",
+	}
+
+
+func _effective_max_distance() -> float:
+	return maxf(max_distance, _focus_distance_limit)
+
+
+static func _is_finite_vector3(value: Vector3) -> bool:
+	return not is_nan(value.x) and not is_inf(value.x) \
+			and not is_nan(value.y) and not is_inf(value.y) \
+			and not is_nan(value.z) and not is_inf(value.z)

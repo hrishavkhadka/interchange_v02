@@ -272,12 +272,44 @@ static func _collect_adjacent_clearance_failures(
 					or (pair.has("node_id_b") and int(pair["node_id_b"]) != node_b):
 				return {"valid": false, "reason": "adjacent_clearance_pair_node_identity_is_stale"}
 			var evaluation_status: String = str(pair.get("evaluation_status", ""))
-			if current_approach_id.is_empty():
-				return {"valid": false, "reason": "adjacent_clearance_pair_has_no_approach_identity_for_this_junction"}
-			if not placement_by_id.has(current_approach_id):
-				return {"valid": false, "reason": "adjacent_clearance_result_references_an_unknown_approach"}
 			if evaluation_status not in ["accepted", "rejected", "not_evaluated"]:
 				return {"valid": false, "reason": "adjacent_clearance_pair_has_an_unknown_evaluation_status"}
+			if current_approach_id.is_empty():
+				var other_approach_id: String = str(pair.get(
+					"approach_id_b" if current_is_a else "approach_id_a", ""))
+				if other_approach_id.is_empty():
+					return {"valid": false, "reason": "adjacent_clearance_pair_has_no_approach_identity_on_either_side"}
+				# A B2 pair-match rejection can describe an approach on the other
+				# junction while carrying zero or more possible reverse approaches
+				# for this junction. Empty candidates mean this side has no implicated
+				# local approach; non-empty candidates must be attributed explicitly.
+				if not pair.has("candidate_reverse_approach_ids"):
+					return {"valid": false, "reason": "adjacent_clearance_pair_has_no_approach_identity_for_this_junction"}
+				if evaluation_status != "rejected":
+					return {"valid": false, "reason": "one_sided_adjacent_pair_identity_requires_a_rejected_match_record"}
+				var candidate_reverse_value: Variant = pair.get("candidate_reverse_approach_ids", null)
+				if typeof(candidate_reverse_value) != TYPE_ARRAY:
+					return {"valid": false, "reason": "adjacent_clearance_reverse_candidate_ids_are_invalid"}
+				var candidate_reverse_ids: Array = candidate_reverse_value
+				var seen_candidate_ids: Dictionary = {}
+				for candidate_id_value in candidate_reverse_ids:
+					var candidate_id: String = str(candidate_id_value)
+					if candidate_id.is_empty() or seen_candidate_ids.has(candidate_id):
+						return {"valid": false, "reason": "adjacent_clearance_reverse_candidate_id_is_empty_or_duplicated"}
+					if not placement_by_id.has(candidate_id):
+						return {"valid": false, "reason": "adjacent_clearance_result_references_an_unknown_approach"}
+					seen_candidate_ids[candidate_id] = true
+					var candidate_failures: Array = failures_by_id[candidate_id]
+					candidate_failures.append({
+						"other_node_id": other_node_id,
+						"evaluation_status": "rejected",
+						"reason": str(pair.get("reason", "adjacent_clearance_reverse_path_match_rejected")),
+						"attribution": "candidate_reverse_approach_ids",
+					})
+					failures_by_id[candidate_id] = candidate_failures
+				continue
+			if not placement_by_id.has(current_approach_id):
+				return {"valid": false, "reason": "adjacent_clearance_result_references_an_unknown_approach"}
 			if evaluation_status == "accepted":
 				var placement: Dictionary = placement_by_id[current_approach_id]
 				var current_station_key: String = "boundary_station_a_m" if current_is_a else "boundary_station_b_m"

@@ -1,5 +1,17 @@
+## 2026-12-15 — Junction Geometry Rebuild — Step 7D-B (Live graph-wide diagnostics)
+**Commit:** pending user Godot 4.7.2 verification
+**Files:** `scripts/core/junction_boundary_live_diagnostic_pipeline.gd`, `scripts/main.gd`, `scripts/tests/junction_boundary_live_diagnostic_pipeline_test.gd`, `docs/junction_boundary_live_diagnostics_step7d_b.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `docs/architecture.md`, `docs/junction_geometry_rebuild_plan.md`, `CONTEXT.md`, `CHANGELOG.md`
+**Why:** Run the already-tested Step 6–7 calculation stages against the actual `RoadGraph` and feed matching snapshots into the Step 7D-A visualizer, without changing road or junction geometry.
+**What:**
+- Added deterministic read-only graph-wide orchestration for enumeration, geometry evaluation, candidate consolidation, boundary selection, setback placement, local setback constraints, adjacent-junction clearance, and cross-section calculation.
+- Added exact topology prefiltering for adjacent junction pairs and fail-closed handling when an opposite endpoint is unresolved or its pipeline does not produce a complete B2 snapshot.
+- Added caller-configured Inspector fields on `Main`; F3 runs a one-shot analysis and F12 toggles the resulting overlay. No search/extent/clearance policy defaults are invented.
+- Added tests for options validation, empty/non-junction graphs, real three-approach and adjacent-junction graphs, duplicate IDs, read-only behaviour, and malformed forced-junction classification.
+- Corrected result status so malformed/unresolved nodes are never reported as a clean `no_junctions` scan; all-failed junction runs report `analysis_failed`, partial runs report `partially_analyzed`.
+**Tested:** Source inspection, reconstructed-baseline patch checks and whitespace checks only. Godot 4.7.2 headless tests and F3 inspection on representative real levels are pending user execution. The pipeline is read-only and always returns `ready_for_patch = false`.
+
 ## 2026-12-15 — Junction Geometry Rebuild — Step 7D-A2 (Interactive inspection viewport)
-**Commit:** pending Godot 4.7.2 tests and in-editor verification
+**Commit:** awaiting user confirmation; user reports the viewport looks good after the compatibility fixes
 **Files:** `scripts/core/junction_boundary_debug_visualizer.gd`, `scripts/tests/junction_boundary_debug_visualizer_test.gd`, `scripts/tests/junction_boundary_debug_visualizer_demo.gd`, `scripts/tests/junction_boundary_debug_viewport_demo_test.gd`, `docs/junction_boundary_debug_viewport_step7d_a2.md`, `docs/junction_boundary_debug_visualization_step7d_a.md`, `docs/DEVELOPMENT_WORKFLOW.md`, `docs/architecture.md`, `docs/junction_geometry_rebuild_plan.md`, `CONTEXT.md`, `CHANGELOG.md`
 **Why:** Improve the synthetic Step 7D-A inspection scene so a user can navigate it and recognize a road, its lanes, boundary cross-section, candidate markers, and coordinate frame instead of interpreting an unlabelled collection of diagnostic strokes.
 **What:**
@@ -8,7 +20,7 @@
 - Added F1-F9 toggles for the road surface, lane markings, grid, and six diagnostic categories, leaving number keys 1-9 free for the main game's road-type shortcuts. The renderer retains source stroke records when a category is hidden and rebuilds only the visible ribbons; stored and visible stroke counts are broken down by category in the HUD.
 - Added `set_category_enabled()`, `get_category_visibility()`, `refresh_view_facing_ribbons()`, and a visible-stroke count in the renderer summary. Camera orbit refreshes ribbon orientation so strokes remain camera-facing after navigation.
 - Added category-filter and demo-scene tests for camera activation, each WASD movement direction, Q/E yaw, R/F pitch, T/G zoom, modifier suppression, mouse pan/orbit, reset/top-down, F1-F9 visibility toggles, and the coloured RichTextLabel legend. Added this step reference and updated the workflow handoff.
-**Tested:** Patch construction and static checks only. Godot 4.7.2 headless and F6 visual verification are pending user execution. No live graph pipeline, road mutation, junction patch, or connector construction is added.
+**Tested:** User reported the headless command tests passed and accepted the F6 viewport appearance after the RichTextLabel compatibility correction. Commit/push status was not explicitly reported. No live graph pipeline, road mutation, junction patch, or connector construction is added.
 
 ## 2026-12-15 — Junction Geometry Rebuild — Step 7D-A (Read-only boundary diagnostics renderer)
 **Commit:** pending user runtime and editor visual verification
@@ -355,3 +367,30 @@ Append-only log of every phase commit. **Newest entries at the top.**
 - Added the original Q/E yaw, R/F pitch, and T/G zoom key bindings. Mouse wheel zoom and middle-mouse pan remain. Ctrl/Shift/Alt suppress camera keyboard navigation, matching the main camera.
 - Kept right-drag orbit, Shift+right-drag pan, Home reset and V near-top-down as demo-only conveniences. Moved display toggles to F1-F9 so number keys 1-9 remain free for main-game road-type selection.
 - Replaced the legend's plain text with a BBCode-enabled RichTextLabel and colour-coded all diagnostic colour names. Added headless coverage for direction, rotation, tilt, zoom, modifiers, function-key toggles, and legend markup.
+
+
+## Step 7D-B live diagnostic follow-up
+
+- Attributed one-sided B2 reverse-path rejection records to candidate local approaches without invalidating an unrelated opposite-side junction. Unknown candidate approach IDs remain fail-closed.
+- Added regression coverage for unmatched, ambiguous, and unknown reverse-path candidate attribution.
+- Lifted diagnostic strokes 0.18 m in render space, preserving normal depth testing, to reduce z-fighting with road/junction surfaces.
+- Added all-diagnostic world bounds and automatic camera framing after F3; F4 refits after manual navigation.
+- Rebuilds camera-facing ribbons as the camera moves.
+- Added OrbitCamera focus-on-bounds test.
+
+## Step 7D-B — live graph-wide diagnostic orchestration (implementation prepared)
+
+- Added `JunctionBoundaryLiveDiagnosticPipeline` to run the read-only Step 6A → 6B-B → 6C → 7A → 7B-A → 7B-B1/B2 → 7C chain over a snapshot of actual `RoadGraph.nodes`.
+- Adjacent B2 scans use exact virtual-path endpoint topology to select possible junction pairs, then rely on the existing reverse-source-chain validator. Incomplete/indeterminate adjacent junction pipelines prevent affected cross-sections from being treated as accepted.
+- Added exported, caller-configured values on the Main scene root and an F3 one-shot analysis action. F12 continues to toggle the populated overlay. The graph search is not run every frame.
+- Added read-only pipeline tests for required settings, empty/non-junction graphs, a real three-approach junction, adjacent junction-chain detection, duplicate IDs, and graph/source-curve immutability.
+- Requires Godot 4.7.2 headless tests and an F3 inspection on an actual saved level. No road, node, Curve3D, mesh, or connector is modified; `ready_for_patch` remains false.
+
+
+## Step 7D-B live-level diagnostics follow-up
+
+- Step 7C now attributes one-sided B2 reverse-path rejection records through `candidate_reverse_approach_ids`. Empty candidate lists do not invalidate an unrelated approach at the opposite junction; ambiguous candidates are explicitly rejected and unknown IDs remain fail-closed.
+- Added regression cases for one-sided empty, ambiguous, and unknown reverse-approach IDs.
+- Diagnostic stroke endpoints are lifted 0.18 m along world-up in render space only; normal depth testing remains enabled to reduce z-fighting without making the overlay visible through unrelated geometry.
+- Added all-stroke world-space bounds, camera-motion ribbon refresh, automatic fit after F3, and F4 re-fit.
+- Added multi-node/elevated diagnostic bounds coverage and an OrbitCamera focus-bounds test.

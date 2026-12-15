@@ -1,6 +1,7 @@
 extends Node3D
 
 const JunctionBoundaryDebugVisualizerScript = preload("res://scripts/core/junction_boundary_debug_visualizer.gd")
+const JunctionBoundaryLiveDiagnosticPipeline = preload("res://scripts/core/junction_boundary_live_diagnostic_pipeline.gd")
 
 var _builder: RoadBuilder
 var _vehicles: VehicleManager
@@ -15,6 +16,17 @@ var _save_field: LineEdit
 var _load_dialog: ConfirmationDialog
 var _load_field: LineEdit
 var _junction_boundary_debug_visualizer: Node3D
+var _orbit_camera: OrbitCamera
+
+@export_group("Live Junction Boundary Diagnostics")
+@export_range(0.0, 500.0, 0.5) var junction_debug_max_search_radius_m: float = 0.0
+@export_range(0.0, 500.0, 0.5) var junction_debug_tangent_extension_m: float = 0.0
+@export_range(0.0, 500.0, 0.5) var junction_debug_maximum_extent_m: float = 0.0
+@export_range(-1.0, 500.0, 0.5) var junction_debug_minimum_remaining_road_m: float = -1.0
+@export_range(-1.0, 500.0, 0.5) var junction_debug_minimum_adjacent_clearance_m: float = -1.0
+@export_range(0.0, 50.0, 0.1) var junction_debug_setback_distance_m: float = 2.0
+@export_range(0.0, 50.0, 0.1) var junction_debug_vertical_tolerance_m: float = 5.0
+@export_range(1, 256, 1) var junction_debug_max_chain_segments: int = 256
 
 func _toolbar_to_builder_mode(tm: int) -> int:
 	if tm == 4 or tm == 5:
@@ -27,7 +39,8 @@ func _ready() -> void:
 	_setup_environment()
 	_setup_light()
 	_setup_ground()
-	var camera := _setup_camera()
+	var camera: OrbitCamera = _setup_camera()
+	_orbit_camera = camera
 
 	_builder = _setup_builder(camera)
 
@@ -171,6 +184,66 @@ func clear_junction_boundary_debug_results() -> void:
 		_junction_boundary_debug_visualizer.call("clear_diagnostic_results")
 
 
+## Runs the complete read-only Step 6–7 analysis against the current RoadGraph.
+## Search/tangent extents and both Step 7B policy thresholds must be configured
+## on the Main node in the Inspector before invoking this method.
+func run_live_junction_boundary_diagnostics() -> Dictionary:
+	if _junction_boundary_debug_visualizer == null:
+		return {"valid": false, "reason": "boundary_debug_visualizer_is_not_ready"}
+	var options: Dictionary = {
+		"max_search_radius_m": junction_debug_max_search_radius_m,
+		"tangent_extension_m": junction_debug_tangent_extension_m,
+		"maximum_junction_extent_m": junction_debug_maximum_extent_m,
+		"minimum_remaining_road_length_m": junction_debug_minimum_remaining_road_m,
+		"minimum_adjacent_junction_clearance_m": junction_debug_minimum_adjacent_clearance_m,
+		"setback_distance_m": junction_debug_setback_distance_m,
+		"vertical_tolerance_m": junction_debug_vertical_tolerance_m,
+		"max_chain_segments": junction_debug_max_chain_segments,
+	}
+	var graph_nodes: Array = RoadGraph.nodes.duplicate()
+	var result: Dictionary = JunctionBoundaryLiveDiagnosticPipeline.analyze_nodes(
+		graph_nodes, options)
+	if not bool(result.get("valid", false)):
+		push_warning("[junction-boundary-debug] live analysis configuration/input rejected: %s" % str(result.get("reason", "unknown")))
+		return result
+
+	var cross_sections: Array = result.get("cross_section_results", [])
+	if cross_sections.is_empty():
+		clear_junction_boundary_debug_results()
+		print("[junction-boundary-debug] live analysis produced no cross-section snapshots: ", result.get("summary", {}))
+		if not result.get("node_errors", []).is_empty():
+			print("[junction-boundary-debug] node errors: ", result["node_errors"])
+		return result
+
+	var render_result: Dictionary = set_junction_boundary_debug_results(
+		cross_sections,
+		result.get("selection_results", []),
+		result.get("placement_results", []),
+		result.get("consolidated_results", []))
+	if not bool(render_result.get("valid", false)):
+		push_error("[junction-boundary-debug] renderer rejected live snapshots: %s" % str(render_result.get("reason", "unknown")))
+		return {"valid": false, "reason": "renderer_rejected_live_snapshots", "pipeline_result": result}
+	_junction_boundary_debug_visualizer.call("set_overlay_enabled", true)
+	_frame_live_junction_boundary_diagnostics()
+	print("[junction-boundary-debug] visual summary: ", _junction_boundary_debug_visualizer.call("get_debug_summary"))
+	print("[junction-boundary-debug] live analysis: ", result.get("summary", {}))
+	if not result.get("node_errors", []).is_empty():
+		print("[junction-boundary-debug] node errors: ", result["node_errors"])
+	return result
+
+
+func _frame_live_junction_boundary_diagnostics() -> Dictionary:
+	if _junction_boundary_debug_visualizer == null or _orbit_camera == null:
+		return {"valid": false, "reason": "diagnostic_visualizer_or_orbit_camera_is_unavailable"}
+	var bounds: AABB = _junction_boundary_debug_visualizer.call("get_debug_bounds")
+	var fit_result: Dictionary = _orbit_camera.focus_on_bounds(bounds, 1.25)
+	if bool(fit_result.get("valid", false)):
+		print("[junction-boundary-debug] fitted diagnostic bounds: ", fit_result)
+	else:
+		print("[junction-boundary-debug] could not fit diagnostic bounds: ", fit_result)
+	return fit_result
+
+
 func _build_dialogs() -> void:
 	_save_dialog = ConfirmationDialog.new()
 	_save_dialog.title = "Save Level (F9 or button)"
@@ -209,6 +282,17 @@ func _input(event: InputEvent) -> void:
 		var ke := event as InputEventKey
 		if not ke.pressed or ke.echo:
 			return
+		if ke.keycode == KEY_F3:
+			print("[junction-boundary-debug] F3 received; starting read-only RoadGraph analysis...")
+			var diagnostics: Dictionary = run_live_junction_boundary_diagnostics()
+			if not bool(diagnostics.get("valid", false)):
+				print("[junction-boundary-debug] analysis not run: ", diagnostics.get("reason", "unknown"))
+			get_viewport().set_input_as_handled()
+			return
+		if ke.keycode == KEY_F4:
+			_frame_live_junction_boundary_diagnostics()
+			get_viewport().set_input_as_handled()
+			return
 		if ke.keycode == KEY_F9:
 			var save_path: String = LevelIO.save_level("quick_save")
 			print("[level] quick-saved to ", save_path)
@@ -232,7 +316,7 @@ func _input(event: InputEvent) -> void:
 				var should_show: bool = not _junction_boundary_debug_visualizer.visible
 				_junction_boundary_debug_visualizer.call("set_overlay_enabled", should_show)
 				if should_show and not bool(_junction_boundary_debug_visualizer.call("has_diagnostic_data")):
-					print("[junction-boundary-debug] no diagnostic snapshot loaded; use the Step 7D API or demo scene")
+					print("[junction-boundary-debug] no diagnostic snapshot loaded; press F3 to analyse the current RoadGraph")
 				elif should_show:
 					print("[junction-boundary-debug] overlay enabled: ", _junction_boundary_debug_visualizer.call("get_debug_summary"))
 				else:

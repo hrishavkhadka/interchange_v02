@@ -45,6 +45,10 @@ func _initialize() -> void:
 	_test_duplicate_adjacent_node_result_is_rejected()
 	_test_adjacent_result_unknown_status_is_rejected()
 	_test_b2_pair_without_current_approach_identity_is_rejected()
+	_test_one_sided_b2_rejection_without_local_candidates_does_not_invalidate_this_junction()
+	_test_ambiguous_reverse_candidates_reject_the_implicated_local_approach()
+	_test_unknown_reverse_candidate_approach_is_rejected()
+	_test_one_sided_pair_without_either_side_identity_is_rejected()
 	_test_b2_pair_record_must_be_read_only()
 	_test_mutated_downstream_segment_invalidates_path_snapshot()
 	_test_mutated_downstream_profile_invalidates_path_snapshot()
@@ -409,6 +413,45 @@ func _test_b2_pair_without_current_approach_identity_is_rejected() -> void:
 		"B2 pair without current-junction approach identity is rejected")
 	_expect(str(result.get("reason", "")) == "adjacent_clearance_pair_has_no_approach_identity_for_this_junction",
 		"unattributable B2 pair has a specific diagnostic")
+
+
+func _test_one_sided_b2_rejection_without_local_candidates_does_not_invalidate_this_junction() -> void:
+	var fixture: Dictionary = _make_fixture(Vector3.ZERO, Vector3(20.0, 0.0, 0.0), true, 6.0)
+	var adjacent: Dictionary = _make_adjacent_result(700, 701, "", "remote_approach", "rejected")
+	adjacent["pair_results"][0]["candidate_reverse_approach_ids"] = []
+	var result: Dictionary = _build(fixture, [adjacent])
+	var section: Dictionary = _find_approach(result, "approach_a")
+	_expect(bool(result.get("valid", false)), "one-sided unmatched B2 record with no local reverse candidates is structurally valid")
+	_expect(str(section.get("cross_section_status", "")) == "built", "a B2 rejection belonging only to the neighbouring side does not block this junction")
+
+
+func _test_ambiguous_reverse_candidates_reject_the_implicated_local_approach() -> void:
+	var fixture: Dictionary = _make_fixture(Vector3.ZERO, Vector3(20.0, 0.0, 0.0), true, 6.0)
+	var adjacent: Dictionary = _make_adjacent_result(700, 701, "", "remote_approach", "rejected")
+	adjacent["pair_results"][0]["candidate_reverse_approach_ids"] = ["approach_a"]
+	var result: Dictionary = _build(fixture, [adjacent])
+	var section: Dictionary = _find_approach(result, "approach_a")
+	_expect(bool(result.get("valid", false)), "ambiguous reverse-path attribution retains a valid diagnostic result")
+	_expect(str(section.get("cross_section_status", "")) == "rejected", "ambiguous reverse match blocks the implicated local approach")
+	_expect(str(section.get("reason", "")) == "step_7b_b2_adjacent_clearance_not_accepted", "ambiguous reverse match has the standard adjacent-clearance rejection")
+
+
+func _test_unknown_reverse_candidate_approach_is_rejected() -> void:
+	var fixture: Dictionary = _make_fixture(Vector3.ZERO, Vector3(20.0, 0.0, 0.0), true, 6.0)
+	var adjacent: Dictionary = _make_adjacent_result(700, 701, "", "remote_approach", "rejected")
+	adjacent["pair_results"][0]["candidate_reverse_approach_ids"] = ["missing_local_approach"]
+	var result: Dictionary = _build(fixture, [adjacent])
+	_expect(not bool(result.get("valid", false)), "unknown candidate reverse approach identity is rejected")
+	_expect(str(result.get("reason", "")) == "adjacent_clearance_result_references_an_unknown_approach", "unknown reverse approach has a specific diagnostic")
+
+
+func _test_one_sided_pair_without_either_side_identity_is_rejected() -> void:
+	var fixture: Dictionary = _make_fixture(Vector3.ZERO, Vector3(20.0, 0.0, 0.0), true, 6.0)
+	var adjacent: Dictionary = _make_adjacent_result(700, 701, "", "", "rejected")
+	adjacent["pair_results"][0]["candidate_reverse_approach_ids"] = []
+	var result: Dictionary = _build(fixture, [adjacent])
+	_expect(not bool(result.get("valid", false)), "pair without either direct approach identity is rejected")
+	_expect(str(result.get("reason", "")) == "adjacent_clearance_pair_has_no_approach_identity_on_either_side", "fully unattributable pair has a specific diagnostic")
 
 
 func _test_b2_pair_record_must_be_read_only() -> void:

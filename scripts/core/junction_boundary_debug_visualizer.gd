@@ -8,6 +8,7 @@ extends Node3D
 const MARKER_SIZE_M: float = 0.22
 const LINE_RENDER_WIDTH_M: float = 0.045
 const MARKER_LIFT_M: float = 0.035
+const DIAGNOSTIC_SURFACE_LIFT_M: float = 0.18
 const LANE_EDGE_TICK_HEIGHT_M: float = 0.7
 const LANE_CENTER_TICK_HALF_WIDTH_M: float = 0.28
 const TANGENT_ARROW_LENGTH_M: float = 3.0
@@ -36,6 +37,8 @@ var _line_material: StandardMaterial3D
 var _line_segments: Array[Dictionary] = []
 var _summary: Dictionary = {}
 var _has_diagnostic_data: bool = false
+var _last_camera_global_transform: Transform3D = Transform3D.IDENTITY
+var _has_last_camera_global_transform: bool = false
 var _category_visibility: Dictionary = {
 	"cross_section": true,
 	"lanes": true,
@@ -53,13 +56,34 @@ func _ready() -> void:
 	_line_material.vertex_color_use_as_albedo = true
 	_line_material.albedo_color = Color.WHITE
 	_line_material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_line_material.render_priority = 2
+	# Keep normal depth testing, but draw the lifted diagnostic surface after
+	# ordinary road/junction materials at the same depth range.
+	_line_material.render_priority = 10
 	_line_mesh_instance = MeshInstance3D.new()
 	_line_mesh_instance.name = "BoundaryDiagnosticLines"
 	_line_mesh_instance.material_override = _line_material
 	_line_mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_line_mesh_instance)
 	_reset_summary()
+
+
+func _process(_delta: float) -> void:
+	if not visible or not _has_diagnostic_data or not is_inside_tree():
+		return
+	var camera: Camera3D = get_viewport().get_camera_3d()
+	if camera == null:
+		return
+	var current_transform: Transform3D = camera.global_transform
+	if not _camera_transform_matches(current_transform, _last_camera_global_transform):
+		_rebuild_line_mesh()
+
+
+static func _camera_transform_matches(a: Transform3D, b: Transform3D) -> bool:
+	if a.origin.distance_squared_to(b.origin) > 0.0001:
+		return false
+	return a.basis.x.dot(b.basis.x) > 0.99999 \
+			and a.basis.y.dot(b.basis.y) > 0.99999 \
+			and a.basis.z.dot(b.basis.z) > 0.99999
 
 
 ## Stores one or more matching per-node Step 7C results plus their upstream
@@ -113,6 +137,7 @@ func clear_diagnostic_results() -> void:
 	_line_segments.clear()
 	_reset_summary()
 	_has_diagnostic_data = false
+	_has_last_camera_global_transform = false
 	_rebuild_line_mesh()
 
 
@@ -143,6 +168,22 @@ func refresh_view_facing_ribbons() -> void:
 
 func get_debug_summary() -> Dictionary:
 	return _summary.duplicate(true)
+
+
+## Returns a world-space AABB around all stored diagnostic strokes, including
+## currently hidden categories. The source snapshots are never modified.
+func get_debug_bounds() -> AABB:
+	if _line_segments.is_empty():
+		return AABB()
+	var first: Dictionary = _line_segments[0]
+	var bounds := AABB(Vector3(first["start"]), Vector3.ZERO)
+	for segment_value in _line_segments:
+		if not (segment_value is Dictionary):
+			continue
+		var segment: Dictionary = segment_value
+		bounds = bounds.expand(Vector3(segment["start"]))
+		bounds = bounds.expand(Vector3(segment["end"]))
+	return bounds.grow(1.0)
 
 
 func _validate_result_collections(
@@ -606,7 +647,13 @@ func _add_line(start: Vector3, end: Vector3, color: Color, category: String = "s
 	if not _is_finite_vector3(start) or not _is_finite_vector3(end) \
 			or start.distance_squared_to(end) <= 0.0000001:
 		return
-	_line_segments.append({"start": start, "end": end, "color": color, "category": category})
+	var render_lift: Vector3 = Vector3.UP * DIAGNOSTIC_SURFACE_LIFT_M
+	_line_segments.append({
+		"start": start + render_lift,
+		"end": end + render_lift,
+		"color": color,
+		"category": category,
+	})
 
 
 func _rebuild_line_mesh() -> void:
@@ -632,6 +679,7 @@ func _rebuild_line_mesh() -> void:
 		_line_mesh_instance.mesh = null
 		_summary["render_mesh_surface_count"] = 0
 		_summary["render_mesh_vertex_count"] = 0
+		_update_last_camera_transform()
 		return
 	var mesh := ImmediateMesh.new()
 	var rendered_vertex_count: int = 0
@@ -661,6 +709,20 @@ func _rebuild_line_mesh() -> void:
 	_summary["render_mesh_surface_count"] = mesh.get_surface_count() if rendered_vertex_count > 0 else 0
 	_summary["render_mesh_vertex_count"] = rendered_vertex_count
 	_summary["line_render_width_m"] = LINE_RENDER_WIDTH_M * 2.0
+	_summary["diagnostic_surface_lift_m"] = DIAGNOSTIC_SURFACE_LIFT_M
+	_update_last_camera_transform()
+
+
+func _update_last_camera_transform() -> void:
+	if not is_inside_tree():
+		_has_last_camera_global_transform = false
+		return
+	var camera: Camera3D = get_viewport().get_camera_3d()
+	if camera == null:
+		_has_last_camera_global_transform = false
+		return
+	_last_camera_global_transform = camera.global_transform
+	_has_last_camera_global_transform = true
 
 
 func _add_colored_vertex(mesh: ImmediateMesh, position: Vector3, color: Color) -> void:
@@ -718,6 +780,7 @@ func _reset_summary() -> void:
 		"render_mesh_surface_count": 0,
 		"render_mesh_vertex_count": 0,
 		"line_render_width_m": LINE_RENDER_WIDTH_M * 2.0,
+		"diagnostic_surface_lift_m": DIAGNOSTIC_SURFACE_LIFT_M,
 		"station_diagnostics": [],
 		"cross_section_diagnostics": [],
 		"rejection_diagnostics": [],
